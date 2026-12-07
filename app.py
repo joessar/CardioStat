@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import html
 import importlib
 import mimetypes
-import re
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 import numpy as np
@@ -16,6 +17,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 import stats_engine
 
@@ -108,136 +110,228 @@ MODULE_INFO: dict[str, dict[str, str]] = {
     },
 }
 
-MODULE_FORMULAS: dict[str, list[dict[str, str]]] = {
+MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
     "profil": [
         # [RUMUS 1.1] -> stats_engine.py (run_profile_and_risk)
         {
-            "name": "1. Rata-Rata (Mean) & Simpangan Baku Sampel (SD)",
-            "latex": r"\begin{gathered} \bar{x} = \dfrac{1}{n}\displaystyle\sum_{i=1}^{n} x_i \\[14pt] s = \sqrt{\dfrac{\displaystyle\sum_{i=1}^{n}(x_i - \bar{x})^2}{n - 1}} \end{gathered}",
-            "symbols": "`x̄` = rata-rata sampel, `n` = jumlah pasien valid, `x_i` = nilai biomarker pasien ke-i, `s` = simpangan baku sampel (pembagi `n - 1` / koreksi Bessel).",
-            "reason": "Mengukur pusat dan sebaran parameter klinis pasien (misalnya kolesterol atau tekanan darah). Pembagi `n - 1` digunakan karena perhitungan berasal dari data sampel, bukan keseluruhan populasi, sehingga menghasilkan estimasi varians yang tidak bias.",
+            "code_ref": "stats_engine.py · [RUMUS 1.1]",
+            "name": "Rata-Rata (Mean) & Simpangan Baku Sampel (SD)",
+            "latex": r"\begin{gathered} \bar{x} = \dfrac{1}{n}\displaystyle\sum_{i=1}^{n} x_i \\[20pt] s = \sqrt{\dfrac{\displaystyle\sum_{i=1}^{n}(x_i - \bar{x})^2}{n - 1}} \end{gathered}",
+            "symbols": [
+                ("x̄", "Rata-rata nilai biomarker sampel"),
+                ("n", "Jumlah observasi pasien valid"),
+                ("xᵢ", "Nilai biomarker pasien ke-i"),
+                ("s", "Simpangan baku sampel (pembagi n − 1 / koreksi Bessel)"),
+            ],
+            "reason": "Mengukur pusat dan sebaran parameter klinis pasien (misalnya kolesterol atau tekanan darah). Pembagi n − 1 digunakan karena perhitungan berasal dari data sampel, bukan keseluruhan populasi, sehingga menghasilkan estimasi varians yang tidak bias.",
         },
         # [RUMUS 1.2] -> stats_engine.py (run_profile_and_risk)
         {
-            "name": "2. Standard Error (SE) & 95% Confidence Interval (CI)",
-            "latex": r"\begin{gathered} SE = \dfrac{s}{\sqrt{n}} \\[14pt] CI_{95\%} = \bar{x} \pm t_{0.025,\, n-1} \cdot SE \end{gathered}",
-            "symbols": "`SE` = galat baku rata-rata, `t_{0.025, n-1}` = nilai kritis distribusi-t Student pada α = 0.05 (dua arah) dengan derajat bebas `n - 1`.",
-            "reason": "Rata-rata sampel saja belum menggambarkan ketidakpastian estimasi. `SE` dan `CI 95%` menunjukkan rentang nilai di mana rata-rata populasi pasien yang sebenarnya kemungkinan besar berada dengan tingkat kepercayaan 95%.",
+            "code_ref": "stats_engine.py · [RUMUS 1.2]",
+            "name": "Standard Error (SE) & 95% Confidence Interval (CI)",
+            "latex": r"\begin{gathered} SE = \dfrac{s}{\sqrt{n}} \\[20pt] CI_{95\%} = \bar{x} \pm t_{0.025,\, n-1} \cdot SE \end{gathered}",
+            "symbols": [
+                ("SE", "Galat baku rata-rata sampel"),
+                ("t₀.₀₂₅, ₙ₋₁", "Nilai kritis distribusi-t Student pada α = 0.05 (dua arah) dengan derajat bebas n − 1"),
+                ("CI₉₅%", "Interval kepercayaan 95% bagi rata-rata populasi"),
+            ],
+            "reason": "Rata-rata sampel saja belum menggambarkan ketidakpastian estimasi. SE dan CI 95% menunjukkan rentang nilai di mana rata-rata populasi pasien yang sebenarnya kemungkinan besar berada dengan tingkat kepercayaan 95%.",
         },
         # [RUMUS 1.3] -> stats_engine.py (run_profile_and_risk & _build_frequency_table)
         {
-            "name": "3. Coefficient of Variation (CV%) & Aturan Sturges",
-            "latex": r"\begin{gathered} CV(\%) = \dfrac{s}{\bar{x}} \times 100\% \\[14pt] k = \lceil \log_2(n) + 1 \rceil \end{gathered}",
-            "symbols": "`CV(%)` = koefisien variasi relatif terhadap mean, `k` = jumlah kelas interval pada tabel distribusi frekuensi.",
-            "reason": "`CV(%)` berguna untuk membandingkan tingkat heterogenitas antar biomarker yang satuannya berbeda (misalnya Kolesterol dalam mg/dL vs BMI dalam kg/m²). Aturan Sturges menentukan jumlah kelas interval yang proporsional terhadap ukuran sampel `n` agar histogram dan tabel frekuensi tidak terlalu padat atau terlalu renggang.",
+            "code_ref": "stats_engine.py · [RUMUS 1.3]",
+            "name": "Coefficient of Variation (CV%) & Aturan Sturges",
+            "latex": r"\begin{gathered} CV(\%) = \dfrac{s}{\bar{x}} \times 100\% \\[20pt] k = \lceil \log_2(n) + 1 \rceil \end{gathered}",
+            "symbols": [
+                ("CV(%)", "Koefisien variasi relatif terhadap nilai rata-rata"),
+                ("k", "Jumlah kelas interval pada tabel distribusi frekuensi"),
+                ("n", "Jumlah observasi pasien valid"),
+            ],
+            "reason": "CV(%) berguna untuk membandingkan tingkat heterogenitas antar biomarker yang satuannya berbeda (misalnya Kolesterol dalam mg/dL vs BMI dalam kg/m²). Aturan Sturges menentukan jumlah kelas interval yang proporsional terhadap ukuran sampel n agar histogram dan tabel frekuensi tidak terlalu padat atau renggang.",
         },
         # [RUMUS 1.4] -> stats_engine.py (CLINICAL_CUTOFFS, _pan_scheme & run_profile_and_risk)
         {
-            "name": "4. Kategorisasi Risiko: PAN Empiris & PAK Skor Ideal Teoretis",
-            "latex": r"\begin{gathered} \text{PAN (3 Kategori): } \left[\bar{x} - s,\; \bar{x} + s\right] \\[14pt] \text{PAK Ideal: } M_i = \dfrac{X_{\min} + X_{\max}}{2}, \qquad SD_i = \dfrac{X_{\max} - X_{\min}}{6} \end{gathered}",
-            "symbols": "`M_i` = rata-rata teoretis ideal, `SD_i` = simpangan baku teoretis ideal berdasarkan rentang skor minimum (`X_min`) dan maksimum (`X_max`).",
-            "reason": "**PAK Acuan Klinis** dipakai untuk parameter berstandar medis baku (AHA/WHO/NCEP) karena ambang batas risikonya berlaku universal. **PAK Skor Ideal** (`M_i`, `SD_i`) dipakai saat evaluasi mengacu pada batas skala instrumen teoretis (rentang ±3 SD mencakup ~99.7% distribusi normal). **PAN** (`x̄ ± s`) dipakai sebagai norma relatif kelompok saat belum ada ambang klinis tetap.",
+            "code_ref": "stats_engine.py · [RUMUS 1.4]",
+            "name": "Kategorisasi Risiko: PAN Empiris & PAK Skor Ideal Teoretis",
+            "latex": r"\begin{gathered} \text{PAN (3 Kategori): } \left[\bar{x} - s,\; \bar{x} + s\right] \\[20pt] \text{PAK Ideal: } M_i = \dfrac{X_{\min} + X_{\max}}{2}, \qquad SD_i = \dfrac{X_{\max} - X_{\min}}{6} \end{gathered}",
+            "symbols": [
+                ("Mᵢ", "Rata-rata teoretis ideal berdasarkan rentang skala instrumen"),
+                ("SDᵢ", "Simpangan baku teoretis ideal (±3 SD mencakup ~99.7% sebaran normal)"),
+                ("Xₘᵢₙ, Xₘₐₓ", "Skor minimum dan maksimum teoretis parameter"),
+            ],
+            "reason": "**PAK Acuan Klinis** dipakai untuk parameter berstandar medis baku (AHA/WHO/NCEP) karena ambang risikonya berlaku universal. **PAK Skor Ideal** (Mᵢ, SDᵢ) dipakai saat evaluasi mengacu pada batas skala instrumen teoretis. **PAN** (x̄ ± s) dipakai sebagai norma relatif kelompok saat belum ada ambang klinis tetap.",
         },
     ],
     "asumsi": [
         # [RUMUS 2.1] -> stats_engine.py (run_assumption_tests)
         {
-            "name": "1. Uji Normalitas Shapiro–Wilk (W)",
+            "code_ref": "stats_engine.py · [RUMUS 2.1]",
+            "name": "Uji Normalitas Shapiro–Wilk (W)",
             "latex": r"W = \dfrac{\left(\displaystyle\sum_{i=1}^{n} a_i x_{(i)}\right)^2}{\displaystyle\sum_{i=1}^{n}(x_i - \bar{x})^2}",
-            "symbols": "`x_{(i)}` = data terurut dari terkecil hingga terbesar, `a_i` = konstanta bobot teoretis dari nilai ekspektasi dan matriks kovarians statistik urutan distribusi normal standar.",
-            "reason": "Shapiro–Wilk dipilih karena memiliki daya uji (statistical power) paling tinggi dibanding uji Kolmogorov–Smirnov untuk mendeteksi penyimpangan distribusi normal. Jika jumlah baris > 5.000, sistem otomatis mengambil 5.000 sampel acak karena batas keandalan komputasi p-value Shapiro–Wilk adalah `n <= 5.000`, sehingga tetap akurat tanpa sensitivitas berlebih.",
+            "symbols": [
+                ("x₍ᵢ₎", "Nilai pasien yang telah diurutkan dari terkecil hingga terbesar"),
+                ("aᵢ", "Konstanta bobot teoretis dari nilai ekspektasi & matriks kovarians statistik urutan normal standar"),
+                ("x̄", "Rata-rata sampel"),
+            ],
+            "reason": "Shapiro–Wilk dipilih karena memiliki daya uji (statistical power) paling tinggi dibanding uji Kolmogorov–Smirnov untuk mendeteksi penyimpangan distribusi normal. Jika jumlah baris melebihi 5.000, sistem otomatis mengambil 5.000 sampel acak karena batas keandalan komputasi p-value Shapiro–Wilk adalah n ≤ 5.000.",
         },
         # [RUMUS 2.2] -> stats_engine.py (run_assumption_tests)
         {
-            "name": "2. Uji Homogenitas Varians Levene (Berbasis Median / Brown–Forsythe)",
-            "latex": r"\begin{gathered} W_{\text{Levene}} = \dfrac{(N - k)}{(k - 1)} \cdot \dfrac{\displaystyle\sum_{i=1}^{k} n_i (\bar{Z}_{i\cdot} - \bar{Z}_{\cdot\cdot})^2}{\displaystyle\sum_{i=1}^{k}\displaystyle\sum_{j=1}^{n_i} (Z_{ij} - \bar{Z}_{i\cdot})^2} \\[14pt] Z_{ij} = \left|X_{ij} - \tilde{X}_i\right| \end{gathered}",
-            "symbols": "`Z_{ij}` = selisih absolut nilai pasien terhadap **median** kelompoknya (`X̃_i`), `k` = jumlah kelompok, `N` = total observasi, `n_i` = ukuran kelompok ke-i.",
-            "reason": "Menguji apakah keragaman (varians) antar kelompok pasien setara sebelum menjalankan uji parametrik. Varian Levene berbasis **median** (`center='median'`) digunakan sebagai standar karena jauh lebih tahan (robust) terhadap data klinis yang miring (skewed) atau mengandung nilai ekstrem dibanding uji Bartlett maupun Levene berbasis mean.",
+            "code_ref": "stats_engine.py · [RUMUS 2.2]",
+            "name": "Uji Homogenitas Varians Levene (Berbasis Median / Brown–Forsythe)",
+            "latex": r"\begin{gathered} W_{\text{Levene}} = \dfrac{(N - k)}{(k - 1)} \cdot \dfrac{\displaystyle\sum_{i=1}^{k} n_i (\bar{Z}_{i\cdot} - \bar{Z}_{\cdot\cdot})^2}{\displaystyle\sum_{i=1}^{k}\displaystyle\sum_{j=1}^{n_i} (Z_{ij} - \bar{Z}_{i\cdot})^2} \\[20pt] Z_{ij} = \left|X_{ij} - \tilde{X}_i\right| \end{gathered}",
+            "symbols": [
+                ("Zᵢⱼ", "Selisih absolut nilai pasien terhadap median kelompoknya (X̃ᵢ)"),
+                ("k", "Jumlah kelompok yang dibandingkan"),
+                ("N", "Total observasi di seluruh kelompok"),
+                ("nᵢ", "Jumlah pasien pada kelompok ke-i"),
+            ],
+            "reason": "Menguji apakah keragaman (varians) antar kelompok pasien setara sebelum menjalankan uji parametrik. Varian Levene berbasis **median** (Brown–Forsythe) digunakan sebagai standar karena jauh lebih tahan (robust) terhadap data klinis yang miring atau mengandung nilai ekstrem dibanding uji Bartlett maupun Levene berbasis mean.",
         },
     ],
     "komparasi_2": [
         # [RUMUS 3.1] -> stats_engine.py (run_two_group_comparison)
         {
-            "name": "1. Independent t-test (Student vs Welch)",
-            "latex": r"\begin{gathered} t_{\text{Student}} = \dfrac{\bar{x}_1 - \bar{x}_2}{s_p\sqrt{\dfrac{1}{n_1} + \dfrac{1}{n_2}}}, \qquad s_p = \sqrt{\dfrac{(n_1-1)s_1^2 + (n_2-1)s_2^2}{n_1+n_2-2}} \\[16pt] t_{\text{Welch}} = \dfrac{\bar{x}_1 - \bar{x}_2}{\sqrt{\dfrac{s_1^2}{n_1} + \dfrac{s_2^2}{n_2}}} \end{gathered}",
-            "symbols": "`x̄_1, x̄_2` = rata-rata kelompok 1 & 2, `s_1, s_2` = simpangan baku masing-masing kelompok, `s_p` = simpangan baku gabungan (pooled SD).",
-            "reason": "Digunakan untuk menguji perbedaan rata-rata dua kelompok pasien independen (mis. Berisiko vs Tidak Berisiko). Sistem memilih **Student t-test** jika hasil uji Levene homogen (`p >= 0.05`), dan otomatis beralih ke **Welch t-test** jika varians tidak homogen agar tingkat kesalahan tipe I tetap terkendali.",
+            "code_ref": "stats_engine.py · [RUMUS 3.1]",
+            "name": "Independent t-test (Student vs Welch)",
+            "latex": r"\begin{gathered} t_{\text{Student}} = \dfrac{\bar{x}_1 - \bar{x}_2}{s_p\sqrt{\dfrac{1}{n_1} + \dfrac{1}{n_2}}}, \qquad s_p = \sqrt{\dfrac{(n_1-1)s_1^2 + (n_2-1)s_2^2}{n_1+n_2-2}} \\[20pt] t_{\text{Welch}} = \dfrac{\bar{x}_1 - \bar{x}_2}{\sqrt{\dfrac{s_1^2}{n_1} + \dfrac{s_2^2}{n_2}}} \end{gathered}",
+            "symbols": [
+                ("x̄₁, x̄₂", "Rata-rata biomarker kelompok 1 dan kelompok 2"),
+                ("s₁, s₂", "Simpangan baku masing-masing kelompok"),
+                ("sₚ", "Simpangan baku gabungan (pooled SD) untuk varians homogen"),
+                ("n₁, n₂", "Jumlah pasien pada kelompok 1 dan kelompok 2"),
+            ],
+            "reason": "Digunakan untuk menguji perbedaan rata-rata dua kelompok pasien independen (mis. Berisiko vs Tidak Berisiko). Sistem memilih **Student t-test** jika uji Levene homogen (p ≥ 0.05), dan otomatis beralih ke **Welch t-test** jika varians tidak homogen agar tingkat kesalahan tipe I tetap terkendali.",
         },
         # [RUMUS 3.2] -> stats_engine.py (run_two_group_comparison)
         {
-            "name": "2. Uji Mann–Whitney U (Alternatif Nonparametrik)",
-            "latex": r"\begin{gathered} U_1 = R_1 - \dfrac{n_1(n_1 + 1)}{2} \\[14pt] U_2 = n_1 n_2 - U_1 \end{gathered}",
-            "symbols": "`R_1` = jumlah peringkat (rank sum) kelompok 1 setelah seluruh data kedua kelompok digabung dan diurutkan, `n_1, n_2` = ukuran sampel tiap kelompok, `U_1` = statistik uji yang dikembalikan `mannwhitneyu` untuk kelompok 1 (`U_1 + U_2 = n_1 n_2`).",
+            "code_ref": "stats_engine.py · [RUMUS 3.2]",
+            "name": "Uji Mann–Whitney U (Alternatif Nonparametrik)",
+            "latex": r"\begin{gathered} U_1 = R_1 - \dfrac{n_1(n_1 + 1)}{2} \\[20pt] U_2 = n_1 n_2 - U_1 \end{gathered}",
+            "symbols": [
+                ("R₁", "Jumlah peringkat (rank sum) kelompok 1 setelah seluruh data kedua kelompok digabung dan diurutkan"),
+                ("n₁, n₂", "Ukuran sampel masing-masing kelompok"),
+                ("U₁", "Statistik uji yang dikembalikan fungsi mannwhitneyu untuk kelompok 1 (U₁ + U₂ = n₁n₂)"),
+            ],
             "reason": "Data biomarker klinis sering tidak berdistribusi normal atau memiliki pencilan (outlier). Karena bekerja pada **peringkat data** alih-alih nilai mentah, Mann–Whitney U memberikan hasil perbandingan yang valid dan tidak terdistorsi oleh pencilan.",
         },
         # [RUMUS 3.3] -> stats_engine.py (run_two_group_comparison)
         {
-            "name": "3. Effect Size: Cohen's d & Rank-Biserial Correlation",
-            "latex": r"\begin{gathered} d = \dfrac{\bar{x}_1 - \bar{x}_2}{s_p} \\[14pt] r_{rb} = 1 - \dfrac{2 U_1}{n_1 n_2} \end{gathered}",
-            "symbols": "`d` = besaran efek terstandar untuk t-test (`<0.2` sangat kecil, `0.2–0.5` kecil, `0.5–0.8` sedang, `>=0.8` besar), `r_{rb}` = korelasi rank-biserial yang dihitung langsung dari `U_1` Mann–Whitney.",
-            "reason": "Pada dataset klinis berjumlah ribuan pasien, perbedaan sangat kecil sekalipun bisa menghasilkan `p < 0.05`. `Cohen's d` dan `r_{rb}` mengukur **seberapa besar perbedaan tersebut secara klinis/praktis**, bukan sekadar signifikan secara statistik.",
+            "code_ref": "stats_engine.py · [RUMUS 3.3]",
+            "name": "Effect Size: Cohen's d & Rank-Biserial Correlation",
+            "latex": r"\begin{gathered} d = \dfrac{\bar{x}_1 - \bar{x}_2}{s_p} \\[20pt] r_{rb} = 1 - \dfrac{2 U_1}{n_1 n_2} \end{gathered}",
+            "symbols": [
+                ("d", "Besaran efek terstandar untuk t-test (< 0.2 sangat kecil, 0.2–0.5 kecil, 0.5–0.8 sedang, ≥ 0.8 besar)"),
+                ("r_rb", "Korelasi rank-biserial yang dihitung langsung dari U₁ Mann–Whitney"),
+                ("sₚ", "Simpangan baku gabungan kedua kelompok"),
+            ],
+            "reason": "Pada dataset klinis berjumlah ribuan pasien, perbedaan yang sangat kecil sekalipun bisa menghasilkan p < 0.05. **Cohen's d** dan **r_rb** mengukur seberapa besar perbedaan tersebut secara klinis/praktis, bukan sekadar signifikan secara statistik.",
         },
     ],
     "komparasi_multi": [
         # [RUMUS 4.1] -> stats_engine.py (run_multi_group_comparison)
         {
-            "name": "1. One-Way ANOVA (F) & Eta-Squared (η²)",
-            "latex": r"\begin{gathered} F = \dfrac{MS_{\text{between}}}{MS_{\text{within}}} = \dfrac{SS_{\text{between}} / (k - 1)}{SS_{\text{within}} / (N - k)} \\[14pt] \eta^2 = \dfrac{SS_{\text{between}}}{SS_{\text{total}}} \end{gathered}",
-            "symbols": "`SS_between` = jumlah kuadrat antar kelompok, `SS_within` = jumlah kuadrat dalam kelompok, `k` = jumlah kelompok (>=3), `N` = total pasien.",
-            "reason": "Membandingkan >2 kelompok dengan banyak uji-t berulang akan melipatgandakan peluang error positif palsu (Type I error). **One-Way ANOVA** menguji seluruh kelompok secara serentak dalam satu uji omnibus, sedangkan **η²** mengukur proporsi variasi klinis yang dijelaskan oleh perbedaan kelompok.",
+            "code_ref": "stats_engine.py · [RUMUS 4.1]",
+            "name": "One-Way ANOVA (F) & Eta-Squared (η²)",
+            "latex": r"\begin{gathered} F = \dfrac{MS_{\text{between}}}{MS_{\text{within}}} = \dfrac{SS_{\text{between}} / (k - 1)}{SS_{\text{within}} / (N - k)} \\[20pt] \eta^2 = \dfrac{SS_{\text{between}}}{SS_{\text{total}}} \end{gathered}",
+            "symbols": [
+                ("SS_between", "Jumlah kuadrat variasi antar kelompok"),
+                ("SS_within", "Jumlah kuadrat variasi di dalam masing-masing kelompok"),
+                ("k, N", "Jumlah kelompok (≥ 3) dan total pasien"),
+                ("η²", "Proporsi variasi total yang dijelaskan oleh perbedaan kelompok"),
+            ],
+            "reason": "Membandingkan lebih dari 2 kelompok dengan banyak uji-t berulang akan melipatgandakan peluang error positif palsu (Type I error). **One-Way ANOVA** menguji seluruh kelompok secara serentak dalam satu uji omnibus, sedangkan **η²** mengukur besar kontribusi perbedaan kelompok terhadap variasi klinis.",
         },
         # [RUMUS 4.2] -> stats_engine.py (run_multi_group_comparison)
         {
-            "name": "2. Kruskal–Wallis (H) & Epsilon-Squared (ε²)",
-            "latex": r"\begin{gathered} H = \dfrac{12}{N(N+1)}\displaystyle\sum_{i=1}^{k}\dfrac{R_i^2}{n_i} - 3(N+1) \\[14pt] \varepsilon^2 = \max\!\left(0,\; \dfrac{H - k + 1}{N - k}\right) \end{gathered}",
-            "symbols": "`R_i` = jumlah peringkat pada kelompok ke-i, `n_i` = ukuran kelompok ke-i, `ε²` = estimasi besaran efek nonparametrik (dibatasi minimum `0`).",
-            "reason": "Merupakan padanan nonparametrik dari One-Way ANOVA ketika asumsi normalitas atau homogenitas varians tidak terpenuhi. `ε²` melengkapi nilai H dan p-value agar besar perbedaan antar kelompok tetap terukur.",
+            "code_ref": "stats_engine.py · [RUMUS 4.2]",
+            "name": "Kruskal–Wallis (H) & Epsilon-Squared (ε²)",
+            "latex": r"\begin{gathered} H = \dfrac{12}{N(N+1)}\displaystyle\sum_{i=1}^{k}\dfrac{R_i^2}{n_i} - 3(N+1) \\[20pt] \varepsilon^2 = \max\!\left(0,\; \dfrac{H - k + 1}{N - k}\right) \end{gathered}",
+            "symbols": [
+                ("Rᵢ", "Jumlah peringkat pada kelompok ke-i"),
+                ("nᵢ", "Jumlah pasien pada kelompok ke-i"),
+                ("ε²", "Estimasi besaran efek nonparametrik (dibatasi minimum 0)"),
+            ],
+            "reason": "Merupakan padanan nonparametrik dari One-Way ANOVA ketika asumsi normalitas atau homogenitas varians tidak terpenuhi. ε² melengkapi nilai H dan p-value agar besar perbedaan antar kelompok tetap terukur.",
         },
         # [RUMUS 4.3] -> stats_engine.py (run_multi_group_comparison)
         {
-            "name": "3. Uji Lanjut Post-Hoc Tukey HSD",
+            "code_ref": "stats_engine.py · [RUMUS 4.3]",
+            "name": "Uji Lanjut Post-Hoc Tukey HSD",
             "latex": r"HSD = q_{\alpha,\, k,\, N-k} \cdot \sqrt{\dfrac{MS_{\text{within}}}{2}\left(\dfrac{1}{n_i} + \dfrac{1}{n_j}\right)}",
-            "symbols": "`q_{α, k, N-k}` = nilai kritis distribusi Studentized Range, `MS_within` = mean square error dalam kelompok, `n_i, n_j` = ukuran pasangan kelompok yang dibandingkan.",
-            "reason": "Uji omnibus ANOVA hanya memberi tahu bahwa *minimal ada satu pasang* kelompok yang berbeda, bukan pasangan mana yang berbeda. **Tukey HSD** menguji seluruh pasangan kelompok sekaligus sambil mengontrol *Family-Wise Error Rate* (FWER) agar tingkat signifikansi tetap terjaga pada α = 0.05.",
+            "symbols": [
+                ("q_α,k,N−k", "Nilai kritis distribusi Studentized Range pada taraf α = 0.05"),
+                ("MS_within", "Mean square error di dalam kelompok"),
+                ("nᵢ, nⱼ", "Jumlah pasien pada pasangan kelompok ke-i dan ke-j"),
+            ],
+            "reason": "Uji omnibus ANOVA hanya memberi tahu bahwa *minimal ada satu pasang* kelompok yang berbeda, bukan pasangan mana yang berbeda. **Tukey HSD** menguji seluruh pasangan kelompok sekaligus sambil mengontrol Family-Wise Error Rate (FWER) agar tingkat signifikansi tetap terjaga pada α = 0.05.",
         },
     ],
     "asosiasi": [
         # [RUMUS 5.1] -> stats_engine.py (run_chi_square_association)
         {
-            "name": "1. Uji Chi-Square Independensi (χ²)",
-            "latex": r"\begin{gathered} \chi^2 = \displaystyle\sum_{i=1}^{r}\displaystyle\sum_{j=1}^{c} \dfrac{(O_{ij} - E_{ij})^2}{E_{ij}} \\[14pt] E_{ij} = \dfrac{R_i \cdot C_j}{N}, \qquad df = (r-1)(c-1) \end{gathered}",
-            "symbols": "`O_{ij}` = frekuensi observasi pada baris i kolom j, `E_{ij}` = frekuensi harapan jika kedua variabel saling bebas, `R_i` = total baris i, `C_j` = total kolom j (untuk tabel `2×2`, `chi2_contingency` otomatis menerapkan koreksi kontinuitas Yates).",
-            "reason": "Mengukur apakah distribusi proporsi suatu faktor risiko kategorik (mis. Merokok atau Diabetes) berbeda nyata terhadap status risiko serangan jantung dibanding ekspektasi acak. Pemeriksaan syarat **minimum expected count (`E_{ij} >= 5`)** diperlukan agar pendekatan distribusi χ² tetap akurat.",
+            "code_ref": "stats_engine.py · [RUMUS 5.1]",
+            "name": "Uji Chi-Square Independensi (χ²)",
+            "latex": r"\begin{gathered} \chi^2 = \displaystyle\sum_{i=1}^{r}\displaystyle\sum_{j=1}^{c} \dfrac{(O_{ij} - E_{ij})^2}{E_{ij}} \\[20pt] E_{ij} = \dfrac{R_i \cdot C_j}{N}, \qquad df = (r-1)(c-1) \end{gathered}",
+            "symbols": [
+                ("Oᵢⱼ", "Frekuensi observasi pada baris ke-i dan kolom ke-j"),
+                ("Eᵢⱼ", "Frekuensi harapan jika kedua variabel saling bebas"),
+                ("Rᵢ, Cⱼ", "Total frekuensi baris ke-i dan kolom ke-j"),
+                ("df", "Derajat bebas tabel kontingensi r × c (pada 2 × 2, chi2_contingency otomatis memakai koreksi Yates)"),
+            ],
+            "reason": "Mengukur apakah distribusi proporsi suatu faktor risiko kategorik (mis. Merokok atau Diabetes) berbeda nyata terhadap status risiko serangan jantung dibanding ekspektasi acak. Pemeriksaan syarat **minimum expected count (Eᵢⱼ ≥ 5)** diperlukan agar pendekatan distribusi χ² tetap akurat.",
         },
         # [RUMUS 5.2] -> stats_engine.py (run_chi_square_association)
         {
-            "name": "2. Cramér's V (Kekuatan Asosiasi Kategorik)",
+            "code_ref": "stats_engine.py · [RUMUS 5.2]",
+            "name": "Cramér's V (Kekuatan Asosiasi Kategorik)",
             "latex": r"V = \sqrt{\dfrac{\chi^2}{N \cdot \min(r - 1,\; c - 1)}}",
-            "symbols": "`N` = total pasien, `r` = jumlah kategori baris, `c` = jumlah kategori kolom, rentang nilai `V` antara `0` (tidak ada asosiasi) hingga `1` (asosiasi sempurna).",
-            "reason": "Nilai statistik `χ²` membesar secara otomatis seiring bertambahnya ukuran sampel `N` dan ukuran tabel. **Cramér's V** menormalkan nilai `χ²` ke skala `0–1` sehingga kekuatan hubungan antar faktor risiko dapat dibandingkan secara adil lintas variabel dan ukuran sampel.",
+            "symbols": [
+                ("N", "Total observasi pasien pada tabel kontingensi"),
+                ("r, c", "Jumlah kategori baris dan jumlah kategori kolom"),
+                ("V", "Indeks kekuatan asosiasi pada rentang 0 (tidak ada asosiasi) hingga 1 (asosiasi sempurna)"),
+            ],
+            "reason": "Nilai statistik χ² membesar secara otomatis seiring bertambahnya ukuran sampel N dan jumlah sel tabel. **Cramér's V** menormalkan nilai χ² ke skala 0–1 sehingga kekuatan hubungan antar faktor risiko dapat dibandingkan secara adil lintas variabel dan ukuran sampel.",
         },
     ],
     "korelasi_regresi": [
         # [RUMUS 6.1] -> stats_engine.py (run_correlation)
         {
-            "name": "1. Korelasi Pearson (r), Spearman (ρ), & Kendall (τ)",
-            "latex": r"\begin{gathered} r = \dfrac{\displaystyle\sum (x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\displaystyle\sum (x_i - \bar{x})^2 \displaystyle\sum (y_i - \bar{y})^2}} \\[16pt] \rho = \text{corr}(\text{rank}(X), \text{rank}(Y)) \qquad;\qquad \tau_b = \dfrac{C - D}{\sqrt{(n_0 - n_1)(n_0 - n_2)}} \end{gathered}",
-            "symbols": "`r` = koefisien korelasi linear Pearson, `ρ` = korelasi peringkat Spearman, `τ_b` = Kendall's tau-b dengan penyesuaian nilai kembar/ties (`n_0 = n(n-1)/2`, `C, D` = pasangan konkordan & diskordan).",
-            "reason": "**Pearson (`r`)** dipilih untuk hubungan linear pada data normal; **Spearman (`ρ`)** dipakai untuk hubungan monoton yang tahan terhadap pencilan atau data tidak normal; **Kendall (`τ_b`)** lebih stabil pada sampel kecil atau data dengan banyak nilai kembar (ties).",
+            "code_ref": "stats_engine.py · [RUMUS 6.1]",
+            "name": "Korelasi Pearson (r), Spearman (ρ), & Kendall (τ_b)",
+            "latex": r"\begin{gathered} r = \dfrac{\displaystyle\sum (x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\displaystyle\sum (x_i - \bar{x})^2 \displaystyle\sum (y_i - \bar{y})^2}} \\[20pt] \rho = \text{corr}(\text{rank}(X), \text{rank}(Y)), \qquad \tau_b = \dfrac{C - D}{\sqrt{(n_0 - n_1)(n_0 - n_2)}} \end{gathered}",
+            "symbols": [
+                ("r", "Koefisien korelasi linear Pearson"),
+                ("ρ", "Koefisien korelasi peringkat monoton Spearman"),
+                ("τ_b", "Kendall's tau-b dengan penyesuaian nilai kembar/ties (n₀ = n(n − 1)/2)"),
+                ("C, D", "Jumlah pasangan observasi konkordan dan diskordan"),
+            ],
+            "reason": "**Pearson (r)** dipilih untuk hubungan linear pada data normal; **Spearman (ρ)** dipakai untuk hubungan monoton yang tahan terhadap pencilan atau data tidak normal; **Kendall (τ_b)** lebih stabil pada sampel kecil atau data dengan banyak nilai kembar (ties).",
         },
         # [RUMUS 6.2] -> stats_engine.py (run_multiple_regression)
         {
-            "name": "2. Model Regresi Linear Berganda (OLS) & R² / Adjusted R²",
-            "latex": r"\begin{gathered} \hat{Y} = \beta_0 + \displaystyle\sum_{j=1}^{p} \beta_j X_j \\[16pt] R^2 = 1 - \dfrac{SS_{\text{res}}}{SS_{\text{tot}}}, \qquad R^2_{\text{adj}} = 1 - \dfrac{(1 - R^2)(n - 1)}{n - p - 1} \end{gathered}",
-            "symbols": "`Ŷ` = nilai prediksi target, `β_0` = intersep, `β_j` = koefisien parsial prediktor ke-j, `p` = jumlah prediktor, `SS_res` = jumlah kuadrat residual.",
-            "reason": "Berbeda dengan korelasi bivariat, regresi OLS memodelkan pengaruh **simultan** beberapa variabel sekaligus sehingga efek masing-masing prediktor (`β_j`) dikontrol terhadap prediktor lain. `Adjusted R²` digunakan untuk menghukum penambahan prediktor yang tidak informatif agar evaluasi model tidak mengalami *overfitting*.",
+            "code_ref": "stats_engine.py · [RUMUS 6.2]",
+            "name": "Model Regresi Linear Berganda (OLS) & R² / Adjusted R²",
+            "latex": r"\begin{gathered} \hat{Y} = \beta_0 + \displaystyle\sum_{j=1}^{p} \beta_j X_j \\[20pt] R^2 = 1 - \dfrac{SS_{\text{res}}}{SS_{\text{tot}}}, \qquad R^2_{\text{adj}} = 1 - \dfrac{(1 - R^2)(n - 1)}{n - p - 1} \end{gathered}",
+            "symbols": [
+                ("Ŷ", "Nilai prediksi variabel target (Y)"),
+                ("β₀, βⱼ", "Intersep model dan koefisien regresi parsial prediktor ke-j"),
+                ("p", "Jumlah variabel prediktor (X) di dalam model"),
+                ("SS_res, SS_tot", "Jumlah kuadrat residual dan jumlah kuadrat total"),
+            ],
+            "reason": "Berbeda dengan korelasi bivariat, regresi OLS memodelkan pengaruh **simultan** beberapa variabel sekaligus sehingga efek masing-masing prediktor (βⱼ) dikontrol terhadap prediktor lain. **Adjusted R²** menghukum penambahan prediktor yang tidak informatif agar evaluasi model tidak mengalami *overfitting*.",
         },
         # [RUMUS 6.3] -> stats_engine.py (run_multiple_regression)
         {
-            "name": "3. Uji Simultan (F), Standardized Beta (β*), RMSE & VIF",
-            "latex": r"\begin{gathered} F = \dfrac{R^2 / p}{(1 - R^2)/(n - p - 1)} \qquad;\qquad \beta_j^* = \beta_j \dfrac{s_{X_j}}{s_Y} \\[16pt] \text{RMSE} = \sqrt{\dfrac{1}{n}\displaystyle\sum_{i=1}^{n} e_i^2} \qquad;\qquad \text{VIF}_j = \dfrac{1}{1 - R_j^2} \end{gathered}",
-            "symbols": "`β_j*` = koefisien terstandar (dihitung ekuivalen melalui regresi OLS pada variabel z-score), `e_i = Y_i - Ŷ_i` = residual, `R_j^2` = koefisien determinasi saat `X_j` diregresikan terhadap prediktor lain.",
-            "reason": "**Uji F** memastikan apakah seluruh prediktor secara bersama-sama bermakna. **Std. Beta (`β*`)** menyamakan satuan prediktor (Usia dalam tahun vs Kolesterol dalam mg/dL) agar kontribusi relatifnya dapat diperingkat. **RMSE** mengukur rata-rata galat prediksi dalam satuan asli target, sementara **VIF** mendeteksi multikolinearitas antar prediktor (`VIF >= 5–10` menandakan redundansi tinggi).",
+            "code_ref": "stats_engine.py · [RUMUS 6.3]",
+            "name": "Uji Simultan (F), Standardized Beta (β*), RMSE & VIF",
+            "latex": r"\begin{gathered} F = \dfrac{R^2 / p}{(1 - R^2)/(n - p - 1)}, \qquad \beta_j^* = \beta_j \dfrac{s_{X_j}}{s_Y} \\[20pt] \text{RMSE} = \sqrt{\dfrac{1}{n}\displaystyle\sum_{i=1}^{n} e_i^2}, \qquad \text{VIF}_j = \dfrac{1}{1 - R_j^2} \end{gathered}",
+            "symbols": [
+                ("βⱼ*", "Koefisien terstandar (dihitung ekuivalen lewat regresi OLS pada z-score)"),
+                ("eᵢ", "Residual pasien ke-i (Yᵢ − Ŷᵢ)"),
+                ("Rⱼ²", "Koefisien determinasi saat Xⱼ diregresikan terhadap prediktor lain"),
+            ],
+            "reason": "**Uji F** memastikan apakah seluruh prediktor bermakna secara simultan. **Std. Beta (β*)** menyamakan satuan prediktor (mis. tahun vs mg/dL) agar kontribusi relatifnya dapat diperingkat. **RMSE** mengukur rata-rata galat prediksi dalam satuan asli target, sementara **VIF** mendeteksi multikolinearitas (VIF ≥ 5–10 menandakan redundansi tinggi).",
         },
     ],
 }
@@ -315,6 +409,17 @@ body {
     overflow: visible !important;
 }
 
+/* Keep the zero-height scroll helper iframe invisible and out of layout flow. */
+[data-testid="stElementContainer"]:has(iframe[height="0"]) {
+    position: absolute !important;
+    width: 0 !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    pointer-events: none !important;
+}
+
 [data-testid="stHeader"],
 [data-testid="stToolbar"],
 [data-testid="stDecoration"],
@@ -363,6 +468,156 @@ p, li, label, .stMarkdown {
     z-index: 99999;
     display: flex;
     align-items: center;
+}
+
+.full-width-header-wrapper::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -3px;
+    height: 4px;
+    background: linear-gradient(90deg, var(--yellow) 0%, var(--orange) 45%, var(--yellow) 90%);
+    background-size: 200% 100%;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+}
+
+body:has([data-stale="true"]) .full-width-header-wrapper::after {
+    opacity: 1;
+    animation: cs-bar-slide 1.1s linear infinite;
+}
+
+@keyframes cs-bar-slide {
+    from { background-position: 200% 0; }
+    to { background-position: 0% 0; }
+}
+
+/* Branded CardioStat ECG loading overlay -------------------------- */
+[data-testid="stElementContainer"]:has(.cs-loader-backdrop) {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    z-index: 100000 !important;
+    pointer-events: all !important;
+}
+
+.cs-loader-backdrop {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(248, 248, 238, 0.84);
+    backdrop-filter: blur(2.5px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    animation: cs-overlay-in 0.15s ease-out both;
+}
+
+.cs-loader-card {
+    background-color: var(--card);
+    border: 3px solid var(--ink);
+    border-radius: 12px;
+    box-shadow: 6px 6px 0 var(--ink);
+    padding: 24px 32px;
+    min-width: 300px;
+    max-width: 90vw;
+    text-align: center;
+}
+
+.cs-loader-ecg {
+    width: 156px;
+    margin: 0 auto 14px;
+    padding: 8px 16px;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    box-shadow: 3px 3px 0 var(--ink);
+}
+
+.cs-loader-ecg svg {
+    display: block;
+    width: 100%;
+    height: 36px;
+}
+
+.cs-ecg-track {
+    fill: none;
+    stroke: rgba(17, 17, 17, 0.18);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.cs-ecg-pulse {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 2.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 56 140;
+    animation: cs-ecg-sweep 1.05s linear infinite;
+}
+
+.cs-loader-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1rem;
+    line-height: 1.35;
+    color: var(--ink);
+    margin: 0 0 12px 0;
+}
+
+.cs-loader-bar {
+    height: 10px;
+    width: 100%;
+    background-color: var(--drop-bg);
+    border: 2px solid var(--ink);
+    border-radius: 999px;
+    overflow: hidden;
+}
+
+.cs-loader-bar-fill {
+    height: 100%;
+    width: 48%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--yellow), var(--orange), var(--yellow));
+    animation: cs-progress-glide 0.9s ease-in-out infinite;
+}
+
+@keyframes cs-overlay-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes cs-ecg-sweep {
+    from { stroke-dashoffset: 196; }
+    to { stroke-dashoffset: 0; }
+}
+
+@keyframes cs-progress-glide {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(220%); }
+}
+
+/* Smooth view & card entrance ------------------------------------- */
+@keyframes cs-fade-up {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.formula-hero-card,
+[class*="st-key-fsheet_"],
+[class*="st-key-clinical_box"],
+[class*="st-key-labpanel_"],
+[class*="st-key-dashpanel_"],
+.stat-card,
+[class*="st-key-bordered_"] {
+    animation: cs-fade-up 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .main-header-container {
@@ -945,60 +1200,169 @@ div.stButton > button:active,
     margin-top: 0.6rem;
 }
 
-[class*="st-key-fcard_"] {
-    background-color: #FFFFFF !important;
-    border: 2px solid var(--ink) !important;
-    border-left: 6px solid var(--yellow) !important;
-    border-radius: 8px !important;
-    padding: 14px 18px 14px !important;
-    margin: 0.45rem 0 0.75rem 0 !important;
-    gap: 0.3rem !important;
-    overflow: visible !important;
+/* Dedicated Formula Reference Page (neo-brutalist editorial sheet) */
+.formula-hero-card {
+    background-color: var(--card);
+    border: 3px solid var(--ink);
+    border-radius: 12px;
+    box-shadow: 6px 6px 0 var(--ink);
+    padding: 22px 26px 18px;
+    margin: 14px 0 28px 0;
 }
 
-[class*="st-key-fcard_"] [data-testid="stElementContainer"] {
+.formula-hero-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.formula-hero-badge {
+    display: inline-block;
+    background-color: var(--orange);
+    color: var(--ink);
+    border: 2px solid var(--ink);
+    border-radius: 5px;
+    box-shadow: 3px 3px 0 var(--ink);
+    padding: 0.38rem 0.9rem;
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 0.78rem;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.formula-count-pill {
+    display: inline-block;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    box-shadow: 3px 3px 0 var(--ink);
+    border-radius: 5px;
+    padding: 0.36rem 0.85rem;
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 0.78rem;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: var(--ink);
+}
+
+.formula-page-title {
+    font-family: var(--font-display) !important;
+    font-weight: 900 !important;
+    font-size: 1.85rem !important;
+    line-height: 1.18 !important;
+    letter-spacing: -0.03em !important;
+    color: var(--ink) !important;
+    margin: 0 0 8px 0 !important;
+}
+
+.formula-page-sub {
+    font-family: var(--font-body) !important;
+    font-size: 0.95rem !important;
+    line-height: 1.62 !important;
+    color: var(--muted) !important;
+    max-width: 860px;
     margin: 0 !important;
 }
 
-[class*="st-key-fcard_"] [data-testid="stMarkdown"],
-[class*="st-key-fcard_"] [data-testid="stMarkdownContainer"] {
+.formula-hero-ref {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1.5px solid #DEDCD0;
+    font-family: var(--font-body);
+    font-size: 0.84rem;
+    line-height: 1.5;
+    color: var(--muted);
+}
+
+.formula-hero-ref b {
+    color: var(--ink);
+}
+
+[class*="st-key-fsheet_"] {
+    background-color: #FFFFFF !important;
+    border: 3px solid var(--ink) !important;
+    border-radius: 12px !important;
+    box-shadow: 6px 6px 0 var(--ink) !important;
+    overflow: hidden !important;
+    padding: 0 !important;
+    gap: 0 !important;
+    margin-bottom: 28px !important;
+}
+
+[class*="st-key-fsheet_"] > [data-testid="stVerticalBlock"] {
+    gap: 0 !important;
+}
+
+[class*="st-key-fsheet_"] [data-testid="stElementContainer"] {
+    margin: 0 !important;
+}
+
+[class*="st-key-fsheet_"] [data-testid="stMarkdown"],
+[class*="st-key-fsheet_"] [data-testid="stMarkdownContainer"] {
     margin-bottom: 0 !important;
     overflow: visible !important;
 }
 
-.formula-title {
+.fsheet-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background-color: var(--yellow);
+    border-bottom: 3px solid var(--ink);
+    padding: 12px 20px;
+}
+
+.fsheet-head-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.fsheet-num {
+    background-color: var(--ink);
+    color: var(--yellow);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-weight: 800;
+    font-size: 0.85rem;
+    padding: 4px 10px;
+    border-radius: 5px;
+    flex: 0 0 auto;
+}
+
+.fsheet-title {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 0.96rem;
+    font-size: 1.04rem;
+    line-height: 1.25;
     color: var(--ink);
-    margin: 0 0 4px 0;
-    padding-bottom: 6px;
-    border-bottom: 1.5px solid #E5E3D4;
 }
 
-.formula-meta {
-    font-family: var(--font-body);
-    font-size: 0.9rem;
-    line-height: 1.68;
+.fsheet-code-ref {
+    background-color: var(--card);
+    border: 2px solid var(--ink);
+    border-radius: 5px;
+    padding: 3px 10px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.76rem;
+    font-weight: 700;
     color: var(--ink);
-    margin: 6px 0 0 0;
+    white-space: nowrap;
 }
 
-.formula-meta-item + .formula-meta-item {
-    margin-top: 8px;
+[class*="st-key-fsheet_"] [data-testid="stElementContainer"]:has(.katex-display) {
+    background-color: #FFFFFF !important;
+    border-bottom: 2px solid var(--ink) !important;
+    padding: 26px 28px !important;
 }
 
-.formula-meta code {
-    background-color: #F2F1E4;
-    border: 1px solid #D6D3C4;
-    border-radius: 4px;
-    padding: 1px 5px;
-    font-weight: 600;
-    color: var(--ink);
-    font-size: 0.85em;
-}
-
-/* Prevent Streamlit's .katex-display { overflow-y: hidden } from slicing tall fractions/bars/ceilings */
 [data-testid="stMarkdownContainer"]:has(.katex-display) {
     overflow: visible !important;
     margin-bottom: 0 !important;
@@ -1008,21 +1372,93 @@ div.stButton > button:active,
 .katex-display {
     overflow-x: auto !important;
     overflow-y: hidden !important;
-    padding: 18px 12px !important;
-    margin: 4px 0 !important;
-    font-size: 1.06rem !important;
-    line-height: 1.7 !important;
+    padding: 14px 12px !important;
+    margin: 0 !important;
+    font-size: 1.18rem !important;
+    line-height: 1.8 !important;
 }
 
 .katex-display > .katex {
     display: inline-block !important;
     padding: 4px 2px !important;
     overflow: visible !important;
-    line-height: 1.65 !important;
+    line-height: 1.8 !important;
 }
 
 .katex-display .katex-html {
     overflow: visible !important;
+}
+
+.fsheet-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+}
+
+.fsheet-col-symbols {
+    padding: 20px 24px;
+    background-color: var(--card);
+    border-right: 2px solid var(--ink);
+}
+
+.fsheet-col-reason {
+    padding: 20px 24px;
+    background-color: var(--card);
+}
+
+.fsheet-kicker {
+    font-family: var(--font-heavy);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 12px 0;
+}
+
+.fsheet-sym-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.fsheet-sym-row {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+
+.fsheet-sym-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    box-sizing: border-box;
+    background-color: #FFFFFF;
+    border: 1.5px solid var(--ink);
+    border-radius: 5px;
+    padding: 3px 6px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--ink);
+    text-align: center;
+    word-break: break-word;
+}
+
+.fsheet-sym-desc {
+    font-family: var(--font-body);
+    font-size: 0.89rem;
+    line-height: 1.55;
+    color: var(--ink);
+}
+
+.fsheet-reason-text {
+    font-family: var(--font-body);
+    font-size: 0.93rem;
+    line-height: 1.72;
+    color: var(--ink);
+    margin: 0;
 }
 
 [data-testid="stDataFrame"] {    border: 2px solid var(--ink);
@@ -1639,6 +2075,21 @@ hr {
     .team-lightbox-close {
         transition: none;
     }
+
+    .full-width-header-wrapper::after,
+    .cs-loader-backdrop,
+    .cs-ecg-pulse,
+    .cs-loader-bar-fill,
+    .formula-hero-card,
+    [class*="st-key-fsheet_"],
+    [class*="st-key-clinical_box"],
+    [class*="st-key-labpanel_"],
+    [class*="st-key-dashpanel_"],
+    .stat-card,
+    [class*="st-key-bordered_"] {
+        animation: none !important;
+        transition: none !important;
+    }
 }
 
 .team-photo .team-initial {
@@ -1812,6 +2263,29 @@ hr {
     }
 }
 
+@media (max-width: 820px) {
+    .formula-hero-card {
+        padding: 18px 18px 16px;
+    }
+
+    .fsheet-body {
+        grid-template-columns: 1fr;
+    }
+
+    .fsheet-col-symbols {
+        border-right: 0;
+        border-bottom: 2px solid var(--ink);
+    }
+
+    .fsheet-sym-row {
+        grid-template-columns: 104px minmax(0, 1fr);
+    }
+
+    .formula-page-title {
+        font-size: 1.5rem !important;
+    }
+}
+
 @media (max-width: 640px) {
     .full-width-header-wrapper {
         height: 76px;
@@ -1963,6 +2437,11 @@ def init_session_state() -> None:
         "table_page": 1,
         "upload_error": None,
         "uploader_version": 0,
+        "formula_view_module": None,
+        "default_tab": "Dashboard Ringkasan Klinis",
+        "tabs_version": 0,
+        "scroll_target": None,
+        "scroll_nonce": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -1973,9 +2452,12 @@ def render_header() -> None:
     # Determine stage dynamically
     stage_text = "TAHAP 1 / 3"
     if st.session_state.df is not None:
-        stage_text = "TAHAP 2 / 3"
-        if st.session_state.active_module:
+        if st.session_state.formula_view_module:
+            stage_text = "REFERENSI RUMUS"
+        elif st.session_state.active_module:
             stage_text = "TAHAP 3 / 3"
+        else:
+            stage_text = "TAHAP 2 / 3"
 
     st.markdown(
         f"""
@@ -2079,7 +2561,8 @@ def render_stage_1_upload() -> None:
     if uploaded_file is not None:
         if st.session_state.dataset_name != f"upload:{uploaded_file.name}:{uploaded_file.size}":
             try:
-                df, bp_parsed = load_dataset(uploaded_file, filename=uploaded_file.name)
+                with _cardio_loader("Membaca & memproses dataset pasien...", min_seconds=0.35):
+                    df, bp_parsed = load_dataset(uploaded_file, filename=uploaded_file.name)
                 st.session_state.df = df
                 st.session_state.dataset_name = f"upload:{uploaded_file.name}:{uploaded_file.size}"
                 st.session_state.bp_parsed = bp_parsed
@@ -2100,7 +2583,8 @@ def render_stage_1_upload() -> None:
             st.error(f"Dataset bawaan tidak ditemukan di: `{DEFAULT_DATASET_PATH}`")
         else:
             try:
-                df, bp_parsed = load_dataset(DEFAULT_DATASET_PATH)
+                with _cardio_loader("Memuat dataset pasien jantung...", min_seconds=0.35):
+                    df, bp_parsed = load_dataset(DEFAULT_DATASET_PATH)
                 st.session_state.df = df
                 st.session_state.dataset_name = "default:heart_attack_prediction_dataset.csv"
                 st.session_state.bp_parsed = bp_parsed
@@ -2331,25 +2815,186 @@ def _active_dataset_label() -> str:
     return str(name)
 
 
-def render_module_formulas(mod: str) -> None:
-    """Render mathematical formulas, symbol legends, and rationale for Stage 4."""
+@contextmanager
+def _cardio_loader(message: str, min_seconds: float = 0.30):
+    """Show a temporary CardioStat-themed ECG loading overlay during transitions."""
+    slot = st.empty()
+    slot.markdown(
+        f"""
+        <div class="cs-loader-backdrop" role="status" aria-live="polite">
+            <div class="cs-loader-card">
+                <div class="cs-loader-ecg" aria-hidden="true">
+                    <svg viewBox="0 0 124 36">
+                        <polyline class="cs-ecg-track" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>
+                        <polyline class="cs-ecg-pulse" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>
+                    </svg>
+                </div>
+                <div class="cs-loader-title">{html.escape(message)}</div>
+                <div class="cs-loader-bar"><div class="cs-loader-bar-fill"></div></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    started = time.perf_counter()
+    try:
+        yield
+    except BaseException:
+        slot.empty()
+        raise
+    else:
+        remaining = min_seconds - (time.perf_counter() - started)
+        if remaining > 0:
+            time.sleep(remaining)
+        slot.empty()
+
+
+def _trigger_scroll(target: str) -> None:
+    """Scroll the parent Streamlit viewport cleanly to the top or Stage 4 anchor."""
+    nonce = int(st.session_state.get("scroll_nonce", 0))
+    components.html(
+        f"""
+        <script>
+        /* nonce: {nonce} */
+        (function() {{
+            const target = "{target}";
+            const parentWin = window.parent;
+            if (!parentWin || !parentWin.document) return;
+            const doc = parentWin.document;
+
+            const getScrollers = () => {{
+                const candidates = [
+                    doc.querySelector('section[data-testid="stMain"]'),
+                    doc.querySelector('[data-testid="stMain"]'),
+                    doc.querySelector('[data-testid="stAppViewContainer"]'),
+                    doc.scrollingElement,
+                    doc.documentElement,
+                    doc.body,
+                ].filter(Boolean);
+                return [...new Set(candidates)];
+            }};
+
+            const timers = [];
+            let cancelled = false;
+            const cancel = () => {{
+                cancelled = true;
+                while (timers.length) clearTimeout(timers.pop());
+                parentWin.removeEventListener("wheel", cancel, true);
+                parentWin.removeEventListener("touchstart", cancel, true);
+                parentWin.removeEventListener("keydown", cancel, true);
+            }};
+            parentWin.addEventListener("wheel", cancel, {{ once: true, passive: true, capture: true }});
+            parentWin.addEventListener("touchstart", cancel, {{ once: true, passive: true, capture: true }});
+            parentWin.addEventListener("keydown", cancel, {{ once: true, passive: true, capture: true }});
+
+            const applyScroll = () => {{
+                if (cancelled) return;
+                const scrollers = getScrollers();
+                if (target === "formula_top") {{
+                    scrollers.forEach((el) => {{ el.scrollTop = 0; }});
+                    parentWin.scrollTo(0, 0);
+                }} else if (target === "stage4_anchor") {{
+                    const anchor = doc.getElementById("stage4-config-anchor");
+                    if (!anchor || anchor.offsetParent === null) return;
+                    const active = scrollers.find((el) => el.scrollHeight > el.clientHeight + 5);
+                    if (active) {{
+                        const rect = anchor.getBoundingClientRect();
+                        const nextTop = Math.max(0, active.scrollTop + rect.top - 112);
+                        active.scrollTop = nextTop;
+                    }} else {{
+                        anchor.scrollIntoView({{ behavior: "instant", block: "start" }});
+                    }}
+                }}
+            }};
+
+            applyScroll();
+            if (parentWin.requestAnimationFrame) {{
+                parentWin.requestAnimationFrame(() => applyScroll());
+            }}
+            const delays = target === "formula_top" ? [60, 180, 350] : [90, 220, 420];
+            delays.forEach((ms) => timers.push(setTimeout(applyScroll, ms)));
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
+def _return_from_formula_page() -> None:
+    """Return from the dedicated formula page back to the active Stage 4 module."""
+    with _cardio_loader("Kembali ke konfigurasi analisis...", min_seconds=0.30):
+        pass
+    st.session_state.formula_view_module = None
+    st.session_state.default_tab = "Laboratorium Uji Statistik"
+    st.session_state.tabs_version += 1
+    st.session_state.scroll_target = "stage4_anchor"
+    st.session_state.scroll_nonce += 1
+    st.rerun()
+
+
+def render_formula_page(mod: str) -> None:
+    """Render dedicated neo-brutalist formula reference page for the selected module."""
+    info = MODULE_INFO[mod]
     formulas = MODULE_FORMULAS.get(mod, [])
-    if not formulas:
-        return
+    mod_keys = [key for key, _ in ANALYSIS_MODULES]
+    mod_num = mod_keys.index(mod) + 1 if mod in mod_keys else 1
+
+    if st.button("← Kembali ke Halaman Sebelumnya", key="formula_back_top", type="primary"):
+        _return_from_formula_page()
+
+    st.markdown(
+        f"""
+        <div class="formula-hero-card">
+            <div class="formula-hero-top">
+                <span class="formula-hero-badge">REFERENSI RUMUS STATISTIK</span>
+                <span class="formula-count-pill">MODUL {mod_num} / {len(mod_keys)} &nbsp;·&nbsp; {len(formulas)} RUMUS</span>
+            </div>
+            <h2 class="formula-page-title">{html.escape(info['title'])}</h2>
+            <p class="formula-page-sub">{html.escape(info['use'])}</p>
+            <div class="formula-hero-ref"><b>Referensi Akademik:</b> <i>{html.escape(info['ref'])}</i></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     for idx, item in enumerate(formulas):
-        with st.container(key=f"fcard_{mod}_{idx}"):
+        num_str = f"{idx + 1:02d}"
+        sym_rows = "".join(
+            f'<div class="fsheet-sym-row">'
+            f'<span class="fsheet-sym-badge">{html.escape(sym)}</span>'
+            f'<span class="fsheet-sym-desc">{html.escape(desc)}</span>'
+            f"</div>"
+            for sym, desc in item["symbols"]
+        )
+        with st.container(key=f"fsheet_{mod}_{idx}"):
             st.markdown(
-                f'<div class="formula-title">{html.escape(item["name"])}</div>',
+                f'<div class="fsheet-head">'
+                f'<div class="fsheet-head-left">'
+                f'<span class="fsheet-num">{num_str}</span>'
+                f'<span class="fsheet-title">{html.escape(item["name"])}</span>'
+                f"</div>"
+                f'<span class="fsheet-code-ref">{html.escape(item["code_ref"])}</span>'
+                f"</div>",
                 unsafe_allow_html=True,
             )
             st.latex(item["latex"])
             st.markdown(
-                f'<div class="formula-meta">'
-                f'<div class="formula-meta-item"><b>Keterangan Simbol:</b> {_format_formula_html(item["symbols"])}</div>'
-                f'<div class="formula-meta-item"><b>Alasan &amp; Kegunaan Rumus:</b> {_format_formula_html(item["reason"])}</div>'
+                f'<div class="fsheet-body">'
+                f'<div class="fsheet-col-symbols">'
+                f'<div class="fsheet-kicker">Notasi &amp; Simbol</div>'
+                f'<div class="fsheet-sym-list">{sym_rows}</div>'
+                f"</div>"
+                f'<div class="fsheet-col-reason">'
+                f'<div class="fsheet-kicker">Fungsi &amp; Alasan Penggunaan</div>'
+                f'<p class="fsheet-reason-text">{_format_formula_html(item["reason"])}</p>'
+                f"</div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
+
+    if st.session_state.scroll_target == "formula_top":
+        st.session_state.scroll_target = None
+        _trigger_scroll("formula_top")
 
 
 def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> None:
@@ -2359,6 +3004,7 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
         return
 
     st.divider()
+    st.markdown('<div id="stage4-config-anchor" style="height: 1px; width: 100%; scroll-margin-top: 112px;"></div>', unsafe_allow_html=True)
     st.markdown('<span class="hero-badge">Tahap 4 — Konfigurasi Variabel Dinamis</span>', unsafe_allow_html=True)
 
     info = MODULE_INFO[mod]
@@ -2369,8 +3015,17 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             f"- **Kriteria Keputusan:** {info['criteria']}\n"
             f"- **Referensi:** *{info['ref']}*"
         )
-    with st.expander("Rumus Matematis & Alasan Penggunaan", expanded=True):
-        render_module_formulas(mod)
+
+    st.markdown('<div style="height: 12px;"></div>', unsafe_allow_html=True)
+    if st.button("Lihat Detail Rumus & Alasan Penggunaan →", key=f"open_formulas_{mod}", type="primary"):
+        with _cardio_loader("Membuka referensi rumus...", min_seconds=0.32):
+            pass
+        st.session_state.formula_view_module = mod
+        st.session_state.default_tab = "Laboratorium Uji Statistik"
+        st.session_state.scroll_target = "formula_top"
+        st.session_state.scroll_nonce += 1
+        st.rerun()
+    st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
 
     num_cols = col_meta["numeric"]
     cat_cols = col_meta["categorical"]
@@ -2403,14 +3058,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
 
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    res = run_profile_and_risk(
-                        df,
-                        sel_num,
-                        method=sel_method,
-                        k_categories=int(sel_k),
-                        ideal_min=ideal_min_val,
-                        ideal_max=ideal_max_val,
-                    )
+                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                        res = run_profile_and_risk(
+                            df,
+                            sel_num,
+                            method=sel_method,
+                            k_categories=int(sel_k),
+                            ideal_min=ideal_min_val,
+                            ideal_max=ideal_max_val,
+                        )
                     res["col"] = sel_num
                     st.session_state.analysis_result = res
                     st.session_state.analysis_module_ran = mod
@@ -2425,7 +3081,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             if st.button("Jalankan Analisis", type="primary"):
                 try:
                     grp = None if sel_grp == "(Tanpa Pengelompokan)" else sel_grp
-                    res = run_assumption_tests(df, sel_num, group_col=grp)
+                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                        res = run_assumption_tests(df, sel_num, group_col=grp)
                     res["col"] = sel_num
                     res["group_col"] = grp
                     st.session_state.analysis_result = res
@@ -2442,7 +3099,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             sel_grp = c2.selectbox("Variabel Kelompok (Tepat 2 Kategori)", two_cols, index=two_cols.index("Heart Attack Risk") if "Heart Attack Risk" in two_cols else 0)
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    res = run_two_group_comparison(df, sel_num, sel_grp)
+                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                        res = run_two_group_comparison(df, sel_num, sel_grp)
                     res["col"] = sel_num
                     res["group_col"] = sel_grp
                     st.session_state.analysis_result = res
@@ -2459,7 +3117,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             sel_grp = c2.selectbox("Variabel Kelompok (>= 3 Kategori)", multi_cols, index=multi_cols.index("Diet") if "Diet" in multi_cols else 0)
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    res = run_multi_group_comparison(df, sel_num, sel_grp)
+                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                        res = run_multi_group_comparison(df, sel_num, sel_grp)
                     res["col"] = sel_num
                     res["group_col"] = sel_grp
                     st.session_state.analysis_result = res
@@ -2476,7 +3135,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             sel_c = c2.selectbox("Variabel Target / Pasangan (Kolom)", cat_cols, index=cat_cols.index("Heart Attack Risk") if "Heart Attack Risk" in cat_cols else min(1, len(cat_cols) - 1))
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    res = run_chi_square_association(df, sel_r, sel_c)
+                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                        res = run_chi_square_association(df, sel_r, sel_c)
                     res["row_col"] = sel_r
                     res["col_col"] = sel_c
                     st.session_state.analysis_result = res
@@ -2495,7 +3155,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
                 corr_method = c2.selectbox("Metode Korelasi", ["Pearson", "Spearman", "Kendall"])
                 if st.button("Jalankan Analisis", type="primary"):
                     try:
-                        res = run_correlation(df, sel_cols, method=corr_method)
+                        with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                            res = run_correlation(df, sel_cols, method=corr_method)
                         res["sub_mode"] = "korelasi"
                         res["method"] = corr_method
                         st.session_state.analysis_result = res
@@ -2513,7 +3174,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
                 sel_preds = c2.multiselect("Variabel Prediktor (X)", pred_opts, default=default_preds)
                 if st.button("Jalankan Analisis", type="primary"):
                     try:
-                        res = run_multiple_regression(df, sel_target, sel_preds)
+                        with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
+                            res = run_multiple_regression(df, sel_target, sel_preds)
                         res["sub_mode"] = "regresi"
                         res["target"] = sel_target
                         st.session_state.analysis_result = res
@@ -2525,6 +3187,10 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
     res = st.session_state.analysis_result
     if res is not None and st.session_state.analysis_module_ran == mod:
         render_stage_5_results(mod, res)
+
+    if st.session_state.scroll_target == "stage4_anchor":
+        st.session_state.scroll_target = None
+        _trigger_scroll("stage4_anchor")
 
 
 def _render_lab_chart(
@@ -2844,6 +3510,8 @@ def render_dataset_bar(df: pd.DataFrame) -> None:
         )
     with action_col:
         if st.button("Ganti Dataset", key="change_dataset_btn", use_container_width=True):
+            with _cardio_loader("Kembali ke halaman unggah...", min_seconds=0.28):
+                pass
             st.session_state.df = None
             st.session_state.dataset_name = None
             st.session_state.bp_parsed = False
@@ -2851,6 +3519,9 @@ def render_dataset_bar(df: pd.DataFrame) -> None:
             st.session_state.analysis_result = None
             st.session_state.analysis_module_ran = None
             st.session_state.table_page = 1
+            st.session_state.formula_view_module = None
+            st.session_state.default_tab = "Dashboard Ringkasan Klinis"
+            st.session_state.scroll_target = None
             st.rerun()
 
 
@@ -2863,9 +3534,17 @@ def main() -> None:
         render_stage_1_upload()
         return
 
+    if st.session_state.formula_view_module:
+        render_formula_page(st.session_state.formula_view_module)
+        return
+
     render_dataset_bar(df)
 
-    tab_dash, tab_lab = st.tabs(["Dashboard Ringkasan Klinis", "Laboratorium Uji Statistik"])
+    tab_dash, tab_lab = st.tabs(
+        ["Dashboard Ringkasan Klinis", "Laboratorium Uji Statistik"],
+        default=st.session_state.default_tab,
+        key=f"main_tabs_{st.session_state.tabs_version}",
+    )
     with tab_dash:
         st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
         render_dashboard(df)
