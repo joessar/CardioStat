@@ -16,6 +16,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from PIL import Image
 
 import stats_engine
 
@@ -35,6 +36,12 @@ from stats_engine import (
 )
 
 DEFAULT_DATASET_PATH = Path(__file__).parent / "data" / "heart_attack_prediction_dataset.csv"
+ASSETS_DIR = Path(__file__).parent / "assets"
+# Favicon HD: logo.svg (vektor hasil tracing logo.png) dipakai lebih dulu,
+# dengan logo-icon.png sebagai fallback raster untuk page_icon/apple-touch.
+FAVICON_SVG = ASSETS_DIR / "logo.svg"
+FAVICON_ICON = ASSETS_DIR / "logo-icon.png"
+FAVICON_SOURCE = ASSETS_DIR / "logo.png"
 
 ANALYSIS_MODULES = [
     ("profil", "1. Deskriptif & Risiko (PAN/PAK)"),
@@ -44,6 +51,9 @@ ANALYSIS_MODULES = [
     ("asosiasi", "5. Uji Asosiasi (Chi-Square & Cramér's V)"),
     ("korelasi_regresi", "6. Korelasi & Regresi Berganda"),
 ]
+
+MAIN_TAB_DASHBOARD = "Dashboard Ringkasan Klinis"
+MAIN_TAB_LAB = "Laboratorium Uji Statistik"
 
 # Tim di balik CardioStat (section "Tentang Kami" pada halaman unggah).
 TEAM_MEMBERS: list[dict[str, str | None]] = [
@@ -243,12 +253,68 @@ MODULE_FORMULAS: dict[str, list[dict[str, str]]] = {
 }
 
 
+def _favicon_raster_path() -> Path | None:
+    """Raster untuk page_icon: logo-icon.png, lalu logo.png sebagai fallback."""
+    return next(
+        (path for path in (FAVICON_ICON, FAVICON_SOURCE) if path.exists()),
+        None,
+    )
+
+
+def _page_icon() -> Any:
+    """Pakai ikon logo CardioStat bila tersedia, dengan fallback emoji."""
+    favicon = _favicon_raster_path()
+    if favicon is None:
+        return "🫀"
+    try:
+        with Image.open(favicon) as image:
+            return image.copy()
+    except Exception:
+        return "🫀"
+
+
+def _favicon_data_uri(path: Path) -> str:
+    """Ubah berkas favicon menjadi data URI agar tidak bergantung path statis."""
+    mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
+
+
+def _inject_favicon() -> None:
+    """Pasang favicon SVG HD + fallback PNG untuk tab browser dan iOS."""
+    links: list[str] = []
+
+    if FAVICON_SVG.exists():
+        links.append(
+            '<link rel="icon" type="image/svg+xml" sizes="any" '
+            f'href="{_favicon_data_uri(FAVICON_SVG)}">'
+        )
+
+    raster = _favicon_raster_path()
+    if raster is not None:
+        raster_uri = _favicon_data_uri(raster)
+        raster_mime = mimetypes.guess_type(raster.name)[0] or "image/png"
+        links.extend(
+            [
+                f'<link rel="icon" type="{raster_mime}" sizes="32x32" href="{raster_uri}">',
+                f'<link rel="icon" type="{raster_mime}" sizes="192x192" href="{raster_uri}">',
+                f'<link rel="apple-touch-icon" sizes="180x180" href="{raster_uri}">',
+            ]
+        )
+
+    if links:
+        links.append('<meta name="theme-color" content="#FFD928">')
+        st.markdown("\n".join(links), unsafe_allow_html=True)
+
+
 st.set_page_config(
     page_title="CardioStat Lab — Analisis Statistika Kardiovaskular",
-    page_icon="🫀",
+    page_icon=_page_icon(),
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+_inject_favicon()
 
 st.markdown(
     """
@@ -428,17 +494,102 @@ p, li, label, .stMarkdown {
 }
 
 .stage-indicator {
-    background-color: var(--yellow);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background-color: var(--card);
     border: 3px solid var(--ink);
-    padding: 0.55rem 1.1rem;
+    padding: 6px 8px;
+    box-shadow: 5px 5px 0 var(--ink);
+    border-radius: 8px;
+}
+
+.stage-summary {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    flex: 0 0 auto;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    border-radius: 5px;
+    padding: 0.42rem 0.6rem;
     font-family: var(--font-heavy);
     font-weight: 900;
-    font-size: 0.95rem;
+    font-size: 0.68rem;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    color: var(--ink);
+    white-space: nowrap;
+}
+
+.stage-summary strong {
+    font-size: 1rem;
+    letter-spacing: 0;
+}
+
+.stage-track {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.stage-step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 7px;
+    border: 2px solid transparent;
+    border-radius: 5px;
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 0.68rem;
     line-height: 1;
     letter-spacing: 0.04em;
-    box-shadow: 5px 5px 0 var(--ink);
+    text-transform: uppercase;
+    color: var(--muted);
+    opacity: 0.55;
+    white-space: nowrap;
+}
+
+.stage-dot {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: 2px solid #B8B8AC;
+    border-radius: 4px;
+    font-size: 0.64rem;
+    font-weight: 900;
+    line-height: 1;
+    background-color: transparent;
+    color: inherit;
+}
+
+.stage-step.is-done {
+    opacity: 1;
     color: var(--ink);
-    border-radius: 8px;
+}
+
+.stage-step.is-done .stage-dot {
+    background-color: var(--yellow);
+    border-color: var(--ink);
+}
+
+.stage-step.is-active {
+    opacity: 1;
+    color: var(--ink);
+    background-color: var(--yellow);
+    border-color: var(--ink);
+    box-shadow: 2px 2px 0 var(--ink);
+}
+
+.stage-step.is-active .stage-dot {
+    background-color: var(--ink);
+    border-color: var(--ink);
+    color: var(--yellow);
 }
 
 /* Hero ------------------------------------------------------------ */
@@ -1965,9 +2116,22 @@ hr {
     }
 
     .stage-indicator {
-        font-size: 0.85rem;
-        padding: 0.48rem 0.85rem;
+        gap: 8px;
+        padding: 5px 7px;
         box-shadow: 4px 4px 0 var(--ink);
+    }
+
+    .stage-summary {
+        font-size: 0.62rem;
+        padding: 0.36rem 0.5rem;
+    }
+
+    .stage-step {
+        padding: 3px 5px;
+    }
+
+    .stage-name {
+        display: none;
     }
 
     [data-testid="stMainBlockContainer"] {
@@ -2086,10 +2250,33 @@ hr {
     }
 
     .stage-indicator {
-        font-size: 0.7rem;
-        padding: 0.42rem 0.62rem;
+        gap: 3px;
+        padding: 4px;
         border-width: 2px;
         box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .stage-summary {
+        display: none;
+    }
+
+    .stage-track {
+        gap: 1px;
+    }
+
+    .stage-step {
+        padding: 3px;
+        border-width: 2px;
+    }
+
+    .stage-step.is-active {
+        box-shadow: 1px 1px 0 var(--ink);
+    }
+
+    .stage-dot {
+        width: 18px;
+        height: 18px;
+        font-size: 0.6rem;
     }
 
     [data-testid="stMainBlockContainer"] {
@@ -2212,6 +2399,19 @@ hr {
         flex: 1 1 100% !important;
     }
 }
+
+/* Very small screens: keep the compact "TAHAP n / 5" badge and drop the
+   five-step track so the header never overflows the viewport. */
+@media (max-width: 480px) {
+    .stage-track {
+        display: none;
+    }
+
+    .stage-summary {
+        display: flex;
+        font-size: 0.6rem;
+    }
+}
     </style>
     """,
     unsafe_allow_html=True,
@@ -2229,26 +2429,84 @@ def init_session_state() -> None:
         "table_page": 1,
         "upload_error": None,
         "uploader_version": 0,
+        "main_tab": MAIN_TAB_DASHBOARD,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = val
 
 
-def render_header() -> None:
-    # Determine stage dynamically
-    stage_text = "TAHAP 1 / 3"
-    if st.session_state.df is not None:
-        stage_text = "TAHAP 2 / 3"
-        if st.session_state.active_module:
-            stage_text = "TAHAP 3 / 3"
+TOTAL_STAGES = 5
 
-    st.markdown(
+# Label ringkas untuk indikator tahapan di header. Urutan mengikuti
+# _current_stage(): unggah → pratinjau → pilih uji → konfigurasi → hasil.
+STAGE_STEPS: tuple[tuple[str, str], ...] = (
+    ("Unggah", "Unggah dataset pasien"),
+    ("Pratinjau", "Pratinjau tabel dataset"),
+    ("Pilih Uji", "Pilih jenis analisis statistik"),
+    ("Konfigurasi", "Konfigurasi variabel analisis"),
+    ("Hasil", "Hasil uji, visualisasi & penjelasan klinis"),
+)
+
+
+def _current_stage() -> int:
+    """Tentukan tahap aktif dari state alur kerja.
+
+    1 = unggah dataset
+    2 = pratinjau dataset
+    3 = pilih jenis analisis
+    4 = konfigurasi variabel
+    5 = hasil uji, visualisasi & penjelasan klinis
+    """
+    if st.session_state.get("df") is None:
+        return 1
+    # Tab Dashboard = tahap pratinjau (2). Tahap analisis (3–5) baru aktif
+    # ketika pengguna membuka tab Laboratorium Uji Statistik.
+    if st.session_state.get("main_tab", MAIN_TAB_DASHBOARD) != MAIN_TAB_LAB:
+        return 2
+    if not st.session_state.get("active_module"):
+        return 3
+    if (
+        st.session_state.get("analysis_result") is not None
+        and st.session_state.get("analysis_module_ran") == st.session_state.get("active_module")
+    ):
+        return 5
+    return 4
+
+
+def render_header(target: Any | None = None) -> None:
+    """Render header tetap; ``target`` dipakai untuk refresh badge di akhir run."""
+    stage = max(1, min(_current_stage(), TOTAL_STAGES))
+    active_label = STAGE_STEPS[stage - 1][1]
+    renderer = target if target is not None else st
+
+    steps_html = []
+    for number, (short_label, long_label) in enumerate(STAGE_STEPS, start=1):
+        if number < stage:
+            state_class = " is-done"
+        elif number == stage:
+            state_class = " is-active"
+        else:
+            state_class = ""
+        current = ' aria-current="step"' if number == stage else ""
+        steps_html.append(
+            f'<li class="stage-step{state_class}"{current} title="{number}. {html.escape(long_label)}">'
+            f'<span class="stage-dot">{number}</span>'
+            f'<span class="stage-name">{html.escape(short_label)}</span>'
+            "</li>"
+        )
+
+    renderer.markdown(
         f"""
         <div class="full-width-header-wrapper">
             <div class="main-header-container">
                 <div class="brand-logo">CARDIOSTAT</div>
-                <div class="stage-indicator">{stage_text}</div>
+                <div class="stage-indicator" role="group" aria-label="Tahap {stage} dari {TOTAL_STAGES}: {html.escape(active_label)}">
+                    <span class="stage-summary" aria-hidden="true">TAHAP <strong>{stage}</strong> / {TOTAL_STAGES}</span>
+                    <ol class="stage-track">
+                        {''.join(steps_html)}
+                    </ol>
+                </div>
             </div>
         </div>
         """,
@@ -2384,6 +2642,7 @@ def render_stage_1_upload() -> None:
                 st.session_state.active_module = None
                 st.session_state.analysis_result = None
                 st.session_state.table_page = 1
+                st.session_state.main_tab = MAIN_TAB_DASHBOARD
                 st.session_state.upload_error = None
                 st.rerun()
             except Exception as exc:
@@ -2405,6 +2664,7 @@ def render_stage_1_upload() -> None:
                 st.session_state.active_module = None
                 st.session_state.analysis_result = None
                 st.session_state.table_page = 1
+                st.session_state.main_tab = MAIN_TAB_DASHBOARD
                 st.rerun()
             except Exception as exc:
                 st.error(f"Gagal memuat dataset bawaan: {exc}")
@@ -3379,12 +3639,16 @@ def render_dataset_bar(df: pd.DataFrame) -> None:
             st.session_state.analysis_result = None
             st.session_state.analysis_module_ran = None
             st.session_state.table_page = 1
+            st.session_state.main_tab = MAIN_TAB_DASHBOARD
             st.rerun()
 
 
 def main() -> None:
     init_session_state()
-    render_header()
+    # Placeholder agar badge dapat di-refresh setelah hasil analisis dibuat
+    # pada run yang sama (tanpa perlu rerun tambahan).
+    header_slot = st.empty()
+    render_header(header_slot)
 
     df = st.session_state.df
     if df is None:
@@ -3394,7 +3658,12 @@ def main() -> None:
 
     render_dataset_bar(df)
 
-    tab_dash, tab_lab = st.tabs(["Dashboard Ringkasan Klinis", "Laboratorium Uji Statistik"])
+    tab_dash, tab_lab = st.tabs(
+        [MAIN_TAB_DASHBOARD, MAIN_TAB_LAB],
+        default=MAIN_TAB_DASHBOARD,
+        key="main_tab",
+        on_change="rerun",
+    )
     with tab_dash:
         st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
         render_dashboard(df)
@@ -3404,6 +3673,9 @@ def main() -> None:
         col_meta = classify_columns(df)
         render_stage_4_and_5(df, col_meta)
 
+    # State dapat berubah selama render (mis. hasil analisis baru dibuat),
+    # jadi badge diperbarui di akhir run.
+    render_header(header_slot)
     render_footer()
 
 
