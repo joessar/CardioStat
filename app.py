@@ -7,8 +7,8 @@ import html
 import importlib
 import mimetypes
 import re
+from datetime import datetime
 from pathlib import Path
-import re
 from typing import Any
 
 import numpy as np
@@ -329,6 +329,43 @@ footer {
     max-width: 1440px !important;
     margin: 0 auto !important;
     padding: 118px 48px 96px !important;
+}
+
+/* App footer ------------------------------------------------------ */
+.app-footer {
+    margin-top: 48px;
+    border-top: 3px solid var(--ink);
+    padding-top: 22px;
+    display: grid;
+    grid-template-columns: 1.1fr 1.4fr 1fr;
+    gap: 24px;
+    font-family: var(--font-display);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--muted);
+}
+
+.app-footer .f-brand {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--ink);
+}
+
+.app-footer .f-label {
+    margin-top: 6px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink);
+}
+
+.app-footer .f-label:first-child {
+    margin-top: 0;
+}
+
+.app-footer .f-right {
+    text-align: right;
 }
 
 h1, h2, h3, h4, h5, h6 {
@@ -1843,6 +1880,15 @@ hr {
         padding-top: 0 !important;
     }
 
+    .app-footer {
+        grid-template-columns: 1fr;
+        gap: 16px;
+    }
+
+    .app-footer .f-right {
+        text-align: left;
+    }
+
     .hero-title {
         font-size: 42px !important;
         letter-spacing: -0.035em !important;
@@ -1986,6 +2032,38 @@ def render_header() -> None:
             </div>
         </div>
         """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_footer() -> None:
+    """Footer global: identitas, kredit tim, dan meta aplikasi."""
+    year = datetime.now().year
+    st.markdown(
+        re.sub(
+            r"\n\s*",
+            "",
+            f"""
+        <div class="app-footer">
+            <div>
+                <div class="f-brand">CARDIOSTAT LAB</div>
+                <div>Sistem Analisis Empiris Faktor Risiko Serangan Jantung</div>
+                <div>Universitas Pendidikan Indonesia · Software Engineering</div>
+            </div>
+            <div>
+                <div class="f-label">Dosen Pembimbing</div>
+                <div>Dr. Muh. Asriadi AM, S.Pd., M.Pd.</div>
+                <div class="f-label">Developer</div>
+                <div>Adzril Ilham Ramadhan · Muhammad Ihsan Ansori · Moch. Yussar Rizky</div>
+            </div>
+            <div class="f-right">
+                <div>© {year} CardioStat Lab</div>
+                <div>Statistika terapan · bukan machine learning</div>
+                <div>Data: Kaggle — Heart Attack Prediction Dataset</div>
+            </div>
+        </div>
+        """,
+        ),
         unsafe_allow_html=True,
     )
 
@@ -2861,6 +2939,7 @@ def main() -> None:
     df = st.session_state.df
     if df is None:
         render_stage_1_upload()
+        render_footer()
         return
 
     render_dataset_bar(df)
@@ -2874,6 +2953,8 @@ def main() -> None:
         render_stage_3_navbar()
         col_meta = classify_columns(df)
         render_stage_4_and_5(df, col_meta)
+
+    render_footer()
 
 
 if __name__ == "__main__":
