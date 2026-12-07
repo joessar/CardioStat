@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import html
 import importlib
 import mimetypes
+from datetime import datetime
 from pathlib import Path
 import re
 import time
@@ -18,6 +19,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
+from PIL import Image
 
 import stats_engine
 
@@ -37,6 +39,12 @@ from stats_engine import (
 )
 
 DEFAULT_DATASET_PATH = Path(__file__).parent / "data" / "heart_attack_prediction_dataset.csv"
+ASSETS_DIR = Path(__file__).parent / "assets"
+# Favicon HD: logo.svg (vektor hasil tracing logo.png) dipakai lebih dulu,
+# dengan logo-icon.png sebagai fallback raster untuk page_icon/apple-touch.
+FAVICON_SVG = ASSETS_DIR / "logo.svg"
+FAVICON_ICON = ASSETS_DIR / "logo-icon.png"
+FAVICON_SOURCE = ASSETS_DIR / "logo.png"
 
 ANALYSIS_MODULES = [
     ("profil", "1. Deskriptif & Risiko (PAN/PAK)"),
@@ -46,6 +54,9 @@ ANALYSIS_MODULES = [
     ("asosiasi", "5. Uji Asosiasi (Chi-Square & Cramér's V)"),
     ("korelasi_regresi", "6. Korelasi & Regresi Berganda"),
 ]
+
+MAIN_TAB_DASHBOARD = "Dashboard Ringkasan Klinis"
+MAIN_TAB_LAB = "Laboratorium Uji Statistik"
 
 # Tim di balik CardioStat (section "Tentang Kami" pada halaman unggah).
 TEAM_MEMBERS: list[dict[str, str | None]] = [
@@ -337,12 +348,68 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
 }
 
 
+def _favicon_raster_path() -> Path | None:
+    """Raster untuk page_icon: logo-icon.png, lalu logo.png sebagai fallback."""
+    return next(
+        (path for path in (FAVICON_ICON, FAVICON_SOURCE) if path.exists()),
+        None,
+    )
+
+
+def _page_icon() -> Any:
+    """Pakai ikon logo CardioStat bila tersedia, dengan fallback emoji."""
+    favicon = _favicon_raster_path()
+    if favicon is None:
+        return "🫀"
+    try:
+        with Image.open(favicon) as image:
+            return image.copy()
+    except Exception:
+        return "🫀"
+
+
+def _favicon_data_uri(path: Path) -> str:
+    """Ubah berkas favicon menjadi data URI agar tidak bergantung path statis."""
+    mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
+
+
+def _inject_favicon() -> None:
+    """Pasang favicon SVG HD + fallback PNG untuk tab browser dan iOS."""
+    links: list[str] = []
+
+    if FAVICON_SVG.exists():
+        links.append(
+            '<link rel="icon" type="image/svg+xml" sizes="any" '
+            f'href="{_favicon_data_uri(FAVICON_SVG)}">'
+        )
+
+    raster = _favicon_raster_path()
+    if raster is not None:
+        raster_uri = _favicon_data_uri(raster)
+        raster_mime = mimetypes.guess_type(raster.name)[0] or "image/png"
+        links.extend(
+            [
+                f'<link rel="icon" type="{raster_mime}" sizes="32x32" href="{raster_uri}">',
+                f'<link rel="icon" type="{raster_mime}" sizes="192x192" href="{raster_uri}">',
+                f'<link rel="apple-touch-icon" sizes="180x180" href="{raster_uri}">',
+            ]
+        )
+
+    if links:
+        links.append('<meta name="theme-color" content="#FFD928">')
+        st.markdown("\n".join(links), unsafe_allow_html=True)
+
+
 st.set_page_config(
     page_title="CardioStat Lab — Analisis Statistika Kardiovaskular",
-    page_icon="🫀",
+    page_icon=_page_icon(),
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+_inject_favicon()
 
 st.markdown(
     """
@@ -434,6 +501,43 @@ footer {
     max-width: 1440px !important;
     margin: 0 auto !important;
     padding: 118px 48px 96px !important;
+}
+
+/* App footer ------------------------------------------------------ */
+.app-footer {
+    margin-top: 48px;
+    border-top: 3px solid var(--ink);
+    padding-top: 22px;
+    display: grid;
+    grid-template-columns: 1.1fr 1.4fr 1fr;
+    gap: 24px;
+    font-family: var(--font-display);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--muted);
+}
+
+.app-footer .f-brand {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--ink);
+}
+
+.app-footer .f-label {
+    margin-top: 6px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink);
+}
+
+.app-footer .f-label:first-child {
+    margin-top: 0;
+}
+
+.app-footer .f-right {
+    text-align: right;
 }
 
 h1, h2, h3, h4, h5, h6 {
@@ -631,6 +735,9 @@ body:has([data-stale="true"]) .full-width-header-wrapper::after {
 }
 
 .brand-logo {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
     background-color: var(--yellow);
     border: 3px solid var(--ink);
     padding: 0.5rem 1.3rem;
@@ -645,18 +752,117 @@ body:has([data-stale="true"]) .full-width-header-wrapper::after {
     border-radius: 8px;
 }
 
+.brand-mark {
+    display: block;
+    width: 38px;
+    height: 38px;
+    flex: 0 0 auto;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+.brand-text {
+    white-space: nowrap;
+}
+
 .stage-indicator {
-    background-color: var(--yellow);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background-color: var(--card);
     border: 3px solid var(--ink);
-    padding: 0.55rem 1.1rem;
+    padding: 6px 8px;
+    box-shadow: 5px 5px 0 var(--ink);
+    border-radius: 8px;
+}
+
+.stage-summary {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    flex: 0 0 auto;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    border-radius: 5px;
+    padding: 0.42rem 0.6rem;
     font-family: var(--font-heavy);
     font-weight: 900;
-    font-size: 0.95rem;
+    font-size: 0.68rem;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    color: var(--ink);
+    white-space: nowrap;
+}
+
+.stage-summary strong {
+    font-size: 1rem;
+    letter-spacing: 0;
+}
+
+.stage-track {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.stage-step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 7px;
+    border: 2px solid transparent;
+    border-radius: 5px;
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 0.68rem;
     line-height: 1;
     letter-spacing: 0.04em;
-    box-shadow: 5px 5px 0 var(--ink);
+    text-transform: uppercase;
+    color: var(--muted);
+    opacity: 0.55;
+    white-space: nowrap;
+}
+
+.stage-dot {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: 2px solid #B8B8AC;
+    border-radius: 4px;
+    font-size: 0.64rem;
+    font-weight: 900;
+    line-height: 1;
+    background-color: transparent;
+    color: inherit;
+}
+
+.stage-step.is-done {
+    opacity: 1;
     color: var(--ink);
-    border-radius: 8px;
+}
+
+.stage-step.is-done .stage-dot {
+    background-color: var(--yellow);
+    border-color: var(--ink);
+}
+
+.stage-step.is-active {
+    opacity: 1;
+    color: var(--ink);
+    background-color: var(--yellow);
+    border-color: var(--ink);
+    box-shadow: 2px 2px 0 var(--ink);
+}
+
+.stage-step.is-active .stage-dot {
+    background-color: var(--ink);
+    border-color: var(--ink);
+    color: var(--yellow);
 }
 
 /* Hero ------------------------------------------------------------ */
@@ -2135,7 +2341,227 @@ hr {
     text-align: center;
 }
 
+/* =================================================================
+   LAB RESULT — compact report layout (Profil & Risiko)
+   ================================================================= */
+/* Container pembungkus hasil Modul 1: rapatkan gap antar elemen. */
+[class*="st-key-profil_results"] {
+    margin-top: 0.15rem !important;
+}
+
+[class*="st-key-profil_results"] > [data-testid="stVerticalBlock"] {
+    gap: 0.55rem !important;
+}
+
+[class*="st-key-profil_results"] [data-testid="stElementContainer"] {
+    margin: 0 !important;
+}
+
+[class*="st-key-profil_results"] [data-testid="stMarkdown"],
+[class*="st-key-profil_results"] [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
+}
+
+/* Grid 2 kolom: tinggi kolom mengikuti kolom tertinggi. */
+.profil-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 16px;
+    margin: 0 0 6px 0;
+}
+
+.profil-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    height: 100%;
+}
+
+/* Kartu neo-brutalist yang seragam dengan panel dashboard. */
+.lab-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background-color: #FFFFFF;
+    border: 3px solid var(--ink);
+    border-radius: 10px;
+    box-shadow: 5px 5px 0 var(--ink);
+    overflow: hidden;
+}
+
+.profil-col > .lab-card:last-child {
+    flex: 1 1 auto;
+}
+
+.lab-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background-color: var(--yellow);
+    border-bottom: 3px solid var(--ink);
+    padding: 7px 12px;
+    margin: 0;
+}
+
+.lab-card-title {
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 0.9rem;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    color: var(--ink);
+}
+
+.lab-card-body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* Wrapper responsif: kolom kanan (Frekuensi Kumulatif) tidak terpotong. */
+.lab-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+}
+
+.lab-table {
+    width: 100%;
+    border-collapse: collapse;
+    background-color: #FFFFFF;
+    font-family: var(--font-body);
+    font-size: 0.81rem;
+    line-height: 1.25;
+    color: var(--ink);
+}
+
+.lab-table--wide {
+    min-width: 480px;
+}
+
+.lab-table--stats {
+    min-width: 340px;
+}
+
+.lab-table thead th {
+    padding: 6px 9px;
+    background-color: var(--drop-bg);
+    border-bottom: 2px solid var(--ink);
+    font-family: var(--font-body);
+    font-weight: 800;
+    font-size: 0.68rem;
+    letter-spacing: 0.045em;
+    line-height: 1.2;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--ink);
+}
+
+.lab-table tbody td {
+    padding: 4px 9px;
+    border-bottom: 1px solid #E3E1D2;
+    vertical-align: middle;
+}
+
+.lab-table tbody tr:nth-child(even) {
+    background-color: #FCFBF2;
+}
+
+.lab-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.lab-table .lbl {
+    text-align: left;
+    white-space: nowrap;
+}
+
+.lab-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Kartu ringkasan / insight di bawah tabel statistik. */
+.lab-insight-body {
+    padding: 9px 12px 11px;
+    background-color: var(--card);
+}
+
+.lab-insight-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.lab-insight-item {
+    display: grid;
+    grid-template-columns: 9px minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+    font-size: 0.8rem;
+    line-height: 1.42;
+    color: var(--ink);
+}
+
+.lab-insight-dot {
+    width: 9px;
+    height: 9px;
+    margin-top: 4px;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    box-sizing: border-box;
+}
+
+.lab-insight-item strong {
+    font-weight: 800;
+}
+
+.lab-insight-em {
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+/* Area grafik: rapat ke tabel di atas, tanpa jarak kosong besar. */
+[class*="st-key-profil_charts"] {
+    margin-top: 0 !important;
+}
+
+[class*="st-key-profil_charts"] > [data-testid="stVerticalBlock"] {
+    gap: 10px !important;
+}
+
+[class*="st-key-profil_charts"] [data-testid="stElementContainer"] {
+    margin: 0 !important;
+}
+
+[class*="st-key-profil_charts"] [data-testid="stHorizontalBlock"] {
+    gap: 14px !important;
+    align-items: stretch;
+}
+
+[class*="st-key-profil_charts"] [data-testid="stColumn"] {
+    min-width: 0;
+}
+
+[class*="st-key-profil_charts"] [class*="st-key-labpanel_"] {
+    margin-bottom: 0 !important;
+}
+
 /* Responsive ------------------------------------------------------ */
+@media (max-width: 980px) {
+    .profil-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+    }
+}
+
 @media (max-width: 1280px) {
     .hero-title {
         font-size: 64px !important;
@@ -2158,10 +2584,28 @@ hr {
         box-shadow: 4px 4px 0 var(--ink);
     }
 
+    .brand-mark {
+        width: 32px;
+        height: 32px;
+    }
+
     .stage-indicator {
-        font-size: 0.85rem;
-        padding: 0.48rem 0.85rem;
+        gap: 8px;
+        padding: 5px 7px;
         box-shadow: 4px 4px 0 var(--ink);
+    }
+
+    .stage-summary {
+        font-size: 0.62rem;
+        padding: 0.36rem 0.5rem;
+    }
+
+    .stage-step {
+        padding: 3px 5px;
+    }
+
+    .stage-name {
+        display: none;
     }
 
     [data-testid="stMainBlockContainer"] {
@@ -2302,11 +2746,39 @@ hr {
         box-shadow: 3px 3px 0 var(--ink);
     }
 
+    .brand-mark {
+        width: 26px;
+        height: 26px;
+    }
+
     .stage-indicator {
-        font-size: 0.7rem;
-        padding: 0.42rem 0.62rem;
+        gap: 3px;
+        padding: 4px;
         border-width: 2px;
         box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .stage-summary {
+        display: none;
+    }
+
+    .stage-track {
+        gap: 1px;
+    }
+
+    .stage-step {
+        padding: 3px;
+        border-width: 2px;
+    }
+
+    .stage-step.is-active {
+        box-shadow: 1px 1px 0 var(--ink);
+    }
+
+    .stage-dot {
+        width: 18px;
+        height: 18px;
+        font-size: 0.6rem;
     }
 
     [data-testid="stMainBlockContainer"] {
@@ -2315,6 +2787,15 @@ hr {
 
     [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
         padding-top: 0 !important;
+    }
+
+    .app-footer {
+        grid-template-columns: 1fr;
+        gap: 16px;
+    }
+
+    .app-footer .f-right {
+        text-align: left;
     }
 
     .hero-title {
@@ -2420,6 +2901,19 @@ hr {
         flex: 1 1 100% !important;
     }
 }
+
+/* Very small screens: keep the compact "TAHAP n / 5" badge and drop the
+   five-step track so the header never overflows the viewport. */
+@media (max-width: 480px) {
+    .stage-track {
+        display: none;
+    }
+
+    .stage-summary {
+        display: flex;
+        font-size: 0.6rem;
+    }
+}
     </style>
     """,
     unsafe_allow_html=True,
@@ -2438,7 +2932,7 @@ def init_session_state() -> None:
         "upload_error": None,
         "uploader_version": 0,
         "formula_view_module": None,
-        "default_tab": "Dashboard Ringkasan Klinis",
+        "default_tab": MAIN_TAB_DASHBOARD,
         "tabs_version": 0,
         "scroll_target": None,
         "scroll_nonce": 0,
@@ -2448,26 +2942,126 @@ def init_session_state() -> None:
             st.session_state[key] = val
 
 
-def render_header() -> None:
-    # Determine stage dynamically
-    stage_text = "TAHAP 1 / 3"
-    if st.session_state.df is not None:
-        if st.session_state.formula_view_module:
-            stage_text = "REFERENSI RUMUS"
-        elif st.session_state.active_module:
-            stage_text = "TAHAP 3 / 3"
-        else:
-            stage_text = "TAHAP 2 / 3"
+TOTAL_STAGES = 5
 
-    st.markdown(
+# Label ringkas untuk indikator tahapan di header. Urutan mengikuti
+# _current_stage(): unggah → pratinjau → pilih uji → konfigurasi → hasil.
+STAGE_STEPS: tuple[tuple[str, str], ...] = (
+    ("Unggah", "Unggah dataset pasien"),
+    ("Pratinjau", "Pratinjau tabel dataset"),
+    ("Pilih Uji", "Pilih jenis analisis statistik"),
+    ("Konfigurasi", "Konfigurasi variabel analisis"),
+    ("Hasil", "Hasil uji, visualisasi & penjelasan klinis"),
+)
+
+
+def _current_stage() -> int:
+    """Tentukan tahap aktif dari state alur kerja.
+
+    1 = unggah dataset
+    2 = pratinjau dataset
+    3 = pilih jenis analisis
+    4 = konfigurasi variabel
+    5 = hasil uji, visualisasi & penjelasan klinis
+    """
+    if st.session_state.get("df") is None:
+        return 1
+    # Tab Dashboard = tahap pratinjau (2). Tahap analisis (3–5) baru aktif
+    # ketika pengguna membuka tab Laboratorium Uji Statistik. Tab aktif dibaca
+    # dari state widget tabs (key berversi) dan fallback ke tab default.
+    tabs_key = f"main_tabs_{st.session_state.get('tabs_version', 0)}"
+    active_tab = st.session_state.get(
+        tabs_key, st.session_state.get("default_tab", MAIN_TAB_DASHBOARD)
+    )
+    if active_tab != MAIN_TAB_LAB:
+        return 2
+    if not st.session_state.get("active_module"):
+        return 3
+    if (
+        st.session_state.get("analysis_result") is not None
+        and st.session_state.get("analysis_module_ran") == st.session_state.get("active_module")
+    ):
+        return 5
+    return 4
+
+
+def render_header(target: Any | None = None) -> None:
+    """Render header tetap; ``target`` dipakai untuk refresh badge di akhir run."""
+    stage = max(1, min(_current_stage(), TOTAL_STAGES))
+    active_label = STAGE_STEPS[stage - 1][1]
+    renderer = target if target is not None else st
+    brand_mark = (
+        f'<img class="brand-mark" src="{_favicon_data_uri(FAVICON_SVG)}" '
+        'alt="Logo CardioStat">'
+        if FAVICON_SVG.exists()
+        else ""
+    )
+
+    steps_html = []
+    for number, (short_label, long_label) in enumerate(STAGE_STEPS, start=1):
+        if number < stage:
+            state_class = " is-done"
+        elif number == stage:
+            state_class = " is-active"
+        else:
+            state_class = ""
+        current = ' aria-current="step"' if number == stage else ""
+        steps_html.append(
+            f'<li class="stage-step{state_class}"{current} title="{number}. {html.escape(long_label)}">'
+            f'<span class="stage-dot">{number}</span>'
+            f'<span class="stage-name">{html.escape(short_label)}</span>'
+            "</li>"
+        )
+
+    renderer.markdown(
         f"""
         <div class="full-width-header-wrapper">
             <div class="main-header-container">
-                <div class="brand-logo">CARDIOSTAT</div>
-                <div class="stage-indicator">{stage_text}</div>
+                <div class="brand-logo">
+                    {brand_mark}
+                    <span class="brand-text">CARDIOSTAT</span>
+                </div>
+                <div class="stage-indicator" role="group" aria-label="Tahap {stage} dari {TOTAL_STAGES}: {html.escape(active_label)}">
+                    <span class="stage-summary" aria-hidden="true">TAHAP <strong>{stage}</strong> / {TOTAL_STAGES}</span>
+                    <ol class="stage-track">
+                        {''.join(steps_html)}
+                    </ol>
+                </div>
             </div>
         </div>
         """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_footer() -> None:
+    """Footer global: identitas, kredit tim, dan meta aplikasi."""
+    year = datetime.now().year
+    st.markdown(
+        re.sub(
+            r"\n\s*",
+            "",
+            f"""
+        <div class="app-footer">
+            <div>
+                <div class="f-brand">CARDIOSTAT LAB</div>
+                <div>Sistem Analisis Empiris Faktor Risiko Serangan Jantung</div>
+                <div>Universitas Pendidikan Indonesia · Software Engineering</div>
+            </div>
+            <div>
+                <div class="f-label">Dosen Pembimbing</div>
+                <div>Dr. Muh. Asriadi AM, S.Pd., M.Pd.</div>
+                <div class="f-label">Developer</div>
+                <div>Adzril Ilham Ramadhan · Muhammad Ihsan Ansori · Moch. Yussar Rizky</div>
+            </div>
+            <div class="f-right">
+                <div>© {year} CardioStat Lab</div>
+                <div>Statistika terapan · bukan machine learning</div>
+                <div>Data: Kaggle — Heart Attack Prediction Dataset</div>
+            </div>
+        </div>
+        """,
+        ),
         unsafe_allow_html=True,
     )
 
@@ -2569,6 +3163,7 @@ def render_stage_1_upload() -> None:
                 st.session_state.active_module = None
                 st.session_state.analysis_result = None
                 st.session_state.table_page = 1
+                st.session_state.default_tab = MAIN_TAB_DASHBOARD
                 st.session_state.upload_error = None
                 st.rerun()
             except Exception as exc:
@@ -2591,6 +3186,7 @@ def render_stage_1_upload() -> None:
                 st.session_state.active_module = None
                 st.session_state.analysis_result = None
                 st.session_state.table_page = 1
+                st.session_state.default_tab = MAIN_TAB_DASHBOARD
                 st.rerun()
             except Exception as exc:
                 st.error(f"Gagal memuat dataset bawaan: {exc}")
@@ -3238,6 +3834,209 @@ def _render_lab_chart(
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
+# ---------------------------------------------------------------------
+# Helper tabel HTML ringkas untuk halaman hasil "Profil & Risiko"
+# ---------------------------------------------------------------------
+_RISK_UNITS = {
+    "Cholesterol": "mg/dL",
+    "Triglycerides": "mg/dL",
+    "Systolic_BP": "mmHg",
+    "Diastolic_BP": "mmHg",
+    "BMI": "kg/m²",
+    "Heart Rate": "bpm",
+}
+
+
+def _lab_fmt(value: Any) -> str:
+    """Format satu sel tabel: angka rata kanan, teks di-escape."""
+    if value is None:
+        return "–"
+    try:
+        if pd.isna(value):
+            return "–"
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, (bool, np.bool_)):
+        return html.escape(str(value))
+    if isinstance(value, (int, np.integer)):
+        return f"{int(value):,}"
+    if isinstance(value, (float, np.floating)):
+        return f"{float(value):,.2f}"
+    return html.escape(str(value))
+
+
+def _lab_table_html(
+    frame: pd.DataFrame,
+    numeric_cols: set[str],
+    *,
+    extra_class: str = "",
+) -> str:
+    """Bangun tabel HTML dengan padding rapat, perataan per kolom, dan wrapper scroll."""
+    if frame.empty:
+        return '<div class="lab-table-wrap"><p style="margin:0;padding:10px 12px;">Tidak ada data.</p></div>'
+
+    head_cells = "".join(
+        f'<th class="{"num" if col in numeric_cols else "lbl"}">{html.escape(str(col))}</th>'
+        for col in frame.columns
+    )
+    body_rows: list[str] = []
+    for _, row in frame.iterrows():
+        cells = "".join(
+            f'<td class="{"num" if col in numeric_cols else "lbl"}">{_lab_fmt(row[col])}</td>'
+            for col in frame.columns
+        )
+        body_rows.append(f"<tr>{cells}</tr>")
+
+    table_class = f"lab-table {extra_class}".strip()
+    return (
+        '<div class="lab-table-wrap">'
+        f'<table class="{table_class}">'
+        f"<thead><tr>{head_cells}</tr></thead>"
+        f"<tbody>{''.join(body_rows)}</tbody>"
+        "</table></div>"
+    )
+
+
+def _lab_card(title: str, body_html: str, icon: str = "bars", extra_class: str = "") -> str:
+    """Kartu neo-brutalist dengan header kuning, seragam dengan panel dashboard."""
+    icon_html = ICONS.get(icon, "")
+    return (
+        f'<section class="lab-card {extra_class}">'
+        '<div class="lab-card-head">'
+        f'<span class="dash-panel-icon">{icon_html}</span>'
+        f'<span class="lab-card-title">{html.escape(title)}</span>'
+        "</div>"
+        f'<div class="lab-card-body">{body_html}</div>'
+        "</section>"
+    )
+
+
+def _normalise_risk_rule(rule: str) -> str:
+    """Rapikan notasi interval: >=240 -> ≥ 240, 200-239 -> 200–239."""
+    out = rule.strip().replace(">=", "≥").replace("<=", "≤")
+    out = re.sub(r"([<>≥≤])\s*", r"\1 ", out)
+    out = re.sub(r"(\d)\s*-\s*(\d)", r"\1–\2", out)
+    return out.strip()
+
+
+def _risk_display_frame(risk_df: pd.DataFrame, column: str) -> pd.DataFrame:
+    """Pisahkan label kategori dan kriteria agar tidak ada isi yang identik.
+
+    Contoh label klinis ``"Tinggi (>=240)"`` diubah menjadi kategori
+    ``"Tinggi"`` + kriteria ``"≥ 240 mg/dL"``. Untuk metode PAN yang sudah
+    memisahkan kategori dan kriteria, tabel dibiarkan apa adanya.
+    """
+    display = risk_df.copy()
+    categories: list[str] = []
+    criteria: list[str] = []
+    unit = _RISK_UNITS.get(column, "")
+
+    for _, row in display.iterrows():
+        label = str(row.get("Kategori Risiko", ""))
+        current_rule = str(row.get("Kriteria", ""))
+        match = re.match(r"^(.*?)\s*\(([^()]*)\)\s*$", label)
+        if match:
+            categories.append(match.group(1).strip().rstrip("/").strip())
+            rule = _normalise_risk_rule(match.group(2))
+            criteria.append(f"{rule} {unit}".strip())
+        else:
+            categories.append(label)
+            criteria.append(current_rule)
+
+    display["Kategori Risiko"] = categories
+    if criteria and all(
+        str(a).strip() == str(b).strip() for a, b in zip(categories, criteria)
+    ):
+        # Kriteria benar-benar duplikat: cukup tampilkan satu kolom.
+        display = display.drop(columns=["Kriteria"])
+    else:
+        display["Kriteria"] = criteria
+    return display
+
+
+def _profil_insight_html(res: dict[str, Any]) -> str:
+    """Tiga insight singkat: proporsi risiko tinggi, mean vs median, kelengkapan data."""
+    risk_df = res.get("risk_df", pd.DataFrame())
+    series = pd.to_numeric(res.get("series", pd.Series(dtype=float)), errors="coerce").dropna()
+    n_valid = int(len(series))
+    mean_val = float(series.mean()) if n_valid else float("nan")
+    median_val = float(series.median()) if n_valid else float("nan")
+
+    n_missing = 0
+    stats_df = res.get("stats_df", pd.DataFrame())
+    if {"Metrik", "Nilai"}.issubset(stats_df.columns):
+        missing_rows = stats_df.loc[stats_df["Metrik"].astype(str).str.strip() == "Missing", "Nilai"]
+        if not missing_rows.empty:
+            try:
+                n_missing = int(str(missing_rows.iloc[0]).replace(",", "").strip())
+            except ValueError:
+                n_missing = 0
+    total_rows = n_valid + n_missing
+    completeness = (n_valid / total_rows * 100) if total_rows else 100.0
+
+    # Cari kategori "Tinggi" (bukan "Sangat Tinggi") agar insight sesuai konteks klinis.
+    high_row = None
+    if not risk_df.empty:
+        labels = risk_df["Kategori Risiko"].astype(str)
+        exact = risk_df[labels.str.strip().str.lower().eq("tinggi")]
+        if not exact.empty:
+            high_row = exact.iloc[0]
+        else:
+            starts = risk_df[labels.str.strip().str.lower().str.startswith("tinggi")]
+            if not starts.empty:
+                high_row = starts.iloc[0]
+            else:
+                high_row = risk_df.sort_values("Frekuensi", ascending=False).iloc[0]
+
+    high_header = "Proporsi risiko tinggi"
+    if high_row is not None:
+        high_label = re.sub(r"\s*\(.*\)\s*$", "", str(high_row["Kategori Risiko"])).strip()
+        high_pct = float(high_row["Persentase (%)"])
+        high_count = int(high_row["Frekuensi"])
+        if "tinggi" not in high_label.lower():
+            high_header = "Kategori dominan"
+        high_text = (
+            f"<strong>{high_pct:.2f}%</strong> pasien berada pada kategori "
+            f"<strong>{html.escape(high_label)}</strong> "
+            f"({high_count:,} dari {n_valid:,} pasien)."
+        )
+    else:
+        high_text = "<strong>Proporsi kategori risiko belum tersedia.</strong>"
+
+    if abs(mean_val - median_val) < 1e-9:
+        compare_text = "Mean dan median hampir identik, sehingga sebaran mendekati simetris."
+    elif mean_val > median_val:
+        compare_text = (
+            "Mean lebih besar dari median, artinya nilai ekstrem tinggi "
+            "menarik rata-rata ke atas (right-skewed)."
+        )
+    else:
+        compare_text = (
+            "Mean lebih kecil dari median, artinya nilai ekstrem rendah "
+            "menarik rata-rata ke bawah (left-skewed)."
+        )
+
+    items = [
+        (
+            f"<strong>{high_header}</strong> — {high_text}"
+        ),
+        (
+            f"<strong>Mean vs Median</strong> — Mean {mean_val:.2f} vs median {median_val:.2f}. "
+            f"{compare_text}"
+        ),
+        (
+            f"<strong>Kelengkapan data: {completeness:.2f}%</strong> — "
+            f"{n_valid:,} nilai valid dan {n_missing:,} nilai kosong."
+        ),
+    ]
+    list_html = "".join(
+        '<li class="lab-insight-item"><span class="lab-insight-dot"></span>'
+        f"<span>{item}</span></li>"
+        for item in items
+    )
+    return f'<div class="lab-insight-body"><ul class="lab-insight-list">{list_html}</ul></div>'
+
+
 def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     st.divider()
     st.markdown('<span class="hero-badge">Tahap 5 — Hasil Uji, Visualisasi & Penjelasan Klinis</span>', unsafe_allow_html=True)
@@ -3252,52 +4051,79 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     }
 
     if mod == "profil":
-        st.caption(res["cutoff_note"])
-        t1, t2 = st.columns(2)
-        with t1:
-            st.subheader("Statistik Deskriptif")
-            st.dataframe(res["stats_df"], use_container_width=True, hide_index=True)
-        with t2:
-            st.subheader("Distribusi Kategori Risiko")
-            st.dataframe(res["risk_df"], use_container_width=True, hide_index=True)
-            st.subheader("Tabel Distribusi Frekuensi")
-            st.dataframe(res["freq_df"], use_container_width=True, hide_index=True)
+        with st.container(key="profil_results"):
+            st.caption(res["cutoff_note"])
 
-        g1, g2 = st.columns(2)
-        g3, g4 = st.columns(2)
-        plot_df = pd.DataFrame({res["col"]: res["series"], "Kategori": res["categories"]})
-        with g1:
-            fig_hist = px.histogram(plot_df, x=res["col"], color="Kategori", nbins=30)
-            _render_lab_chart(fig_hist, "profil_hist", f"Histogram {res['col']}", bottom_legend=True)
-        with g2:
-            risk_plot_df = res["risk_df"].copy()
-            risk_plot_df["Label"] = risk_plot_df.apply(
-                lambda r: f"{int(r['Frekuensi'])} ({r['Persentase (%)']:.2f}%)", axis=1
+            # Tabel HTML memungkinkan padding rapat, perataan kolom, dan
+            # wrapper overflow-x yang tidak bisa diatur lewat st.dataframe.
+            stats_html = _lab_table_html(
+                res["stats_df"],
+                {"Nilai"},
+                extra_class="lab-table--stats",
             )
-            fig_cat_bar = px.bar(
-                risk_plot_df,
-                x="Kategori Risiko",
-                y="Frekuensi",
-                color="Kategori Risiko",
-                text="Label",
+            risk_view = _risk_display_frame(res["risk_df"], res["col"])
+            risk_html = _lab_table_html(
+                risk_view,
+                {"Frekuensi", "Persentase (%)"},
+                extra_class="lab-table--risk",
             )
-            fig_cat_bar.update_traces(textposition="outside", showlegend=False)
-            fig_cat_bar.update_yaxes(range=[0, float(risk_plot_df["Frekuensi"].max()) * 1.22])
-            _render_lab_chart(
-                fig_cat_bar,
-                "profil_cat_bar",
-                f"Distribusi {len(risk_plot_df)} Kategori — {res['col']}",
-                bottom_legend=False,
+            freq_html = _lab_table_html(
+                res["freq_df"],
+                {"Batas Bawah", "Batas Atas", "Frekuensi", "Persen (%)", "Frekuensi Kumulatif"},
+                extra_class="lab-table--wide",
             )
-        with g3:
-            fig_box = px.box(plot_df, y=res["col"], color_discrete_sequence=["#991b1b"])
-            _render_lab_chart(fig_box, "profil_box", f"Boxplot {res['col']}", bottom_legend=False)
-        with g4:
-            fig_vio = px.violin(plot_df, y=res["col"], box=True, color_discrete_sequence=["#b91c1c"])
-            _render_lab_chart(fig_vio, "profil_vio", f"Violin Plot {res['col']}", bottom_legend=False)
 
-        with st.expander("Detail Kategorisasi per Pasien (500 Baris Pertama)"):
-            st.dataframe(res["detail_df"].head(500), use_container_width=True, hide_index=True)
+            top_html = (
+                '<div class="profil-grid">'
+                '<div class="profil-col">'
+                + _lab_card("Statistik Deskriptif", stats_html, "bars")
+                + _lab_card("Ringkasan Insight", _profil_insight_html(res), "line")
+                + "</div>"
+                '<div class="profil-col">'
+                + _lab_card("Distribusi Kategori Risiko", risk_html, "funnel")
+                + _lab_card("Tabel Distribusi Frekuensi", freq_html, "bars")
+                + "</div>"
+                "</div>"
+            )
+            st.markdown(top_html, unsafe_allow_html=True)
+
+            with st.container(key="profil_charts"):
+                g1, g2 = st.columns(2)
+                g3, g4 = st.columns(2)
+                plot_df = pd.DataFrame({res["col"]: res["series"], "Kategori": res["categories"]})
+
+                with g1:
+                    fig_hist = px.histogram(plot_df, x=res["col"], color="Kategori", nbins=30)
+                    _render_lab_chart(fig_hist, "profil_hist", f"Histogram {res['col']}", bottom_legend=True)
+                with g2:
+                    risk_plot_df = _risk_display_frame(res["risk_df"], res["col"]).copy()
+                    risk_plot_df["Label"] = risk_plot_df.apply(
+                        lambda r: f"{int(r['Frekuensi'])} ({r['Persentase (%)']:.2f}%)", axis=1
+                    )
+                    fig_cat_bar = px.bar(
+                        risk_plot_df,
+                        x="Kategori Risiko",
+                        y="Frekuensi",
+                        color="Kategori Risiko",
+                        text="Label",
+                    )
+                    fig_cat_bar.update_traces(textposition="outside", showlegend=False)
+                    fig_cat_bar.update_yaxes(range=[0, float(risk_plot_df["Frekuensi"].max()) * 1.22])
+                    _render_lab_chart(
+                        fig_cat_bar,
+                        "profil_cat_bar",
+                        f"Distribusi {len(risk_plot_df)} Kategori — {res['col']}",
+                        bottom_legend=False,
+                    )
+                with g3:
+                    fig_box = px.box(plot_df, y=res["col"], color_discrete_sequence=["#991b1b"])
+                    _render_lab_chart(fig_box, "profil_box", f"Boxplot {res['col']}", bottom_legend=False)
+                with g4:
+                    fig_vio = px.violin(plot_df, y=res["col"], box=True, color_discrete_sequence=["#b91c1c"])
+                    _render_lab_chart(fig_vio, "profil_vio", f"Violin Plot {res['col']}", bottom_legend=False)
+
+            with st.expander("Detail Kategorisasi per Pasien (500 Baris Pertama)"):
+                st.dataframe(res["detail_df"].head(500), use_container_width=True, hide_index=True)
 
         export_sheets["Statistik_Deskriptif"] = res["stats_df"]
         export_sheets["Kategori_Risiko"] = res["risk_df"]
@@ -3520,18 +4346,22 @@ def render_dataset_bar(df: pd.DataFrame) -> None:
             st.session_state.analysis_module_ran = None
             st.session_state.table_page = 1
             st.session_state.formula_view_module = None
-            st.session_state.default_tab = "Dashboard Ringkasan Klinis"
+            st.session_state.default_tab = MAIN_TAB_DASHBOARD
             st.session_state.scroll_target = None
             st.rerun()
 
 
 def main() -> None:
     init_session_state()
-    render_header()
+    # Placeholder agar badge dapat di-refresh setelah hasil analisis dibuat
+    # pada run yang sama (tanpa perlu rerun tambahan).
+    header_slot = st.empty()
+    render_header(header_slot)
 
     df = st.session_state.df
     if df is None:
         render_stage_1_upload()
+        render_footer()
         return
 
     if st.session_state.formula_view_module:
@@ -3541,9 +4371,10 @@ def main() -> None:
     render_dataset_bar(df)
 
     tab_dash, tab_lab = st.tabs(
-        ["Dashboard Ringkasan Klinis", "Laboratorium Uji Statistik"],
+        [MAIN_TAB_DASHBOARD, MAIN_TAB_LAB],
         default=st.session_state.default_tab,
         key=f"main_tabs_{st.session_state.tabs_version}",
+        on_change="rerun",
     )
     with tab_dash:
         st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
@@ -3553,6 +4384,11 @@ def main() -> None:
         render_stage_3_navbar()
         col_meta = classify_columns(df)
         render_stage_4_and_5(df, col_meta)
+
+    # State dapat berubah selama render (mis. hasil analisis baru dibuat),
+    # jadi badge diperbarui di akhir run.
+    render_header(header_slot)
+    render_footer()
 
 
 if __name__ == "__main__":
