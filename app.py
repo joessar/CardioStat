@@ -6,6 +6,7 @@ import base64
 import html
 import importlib
 import mimetypes
+import re
 from pathlib import Path
 import re
 from typing import Any
@@ -1449,6 +1450,12 @@ hr {
     box-shadow: 5px 5px 0 var(--ink);
     padding: 11px;
     min-height: 128px;
+    transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.team-card:hover {
+    transform: translate(-2px, -2px);
+    box-shadow: 7px 7px 0 var(--ink);
 }
 
 .team-photo {
@@ -1462,6 +1469,9 @@ hr {
     display: flex;
     align-items: center;
     justify-content: center;
+    position: relative;
+    cursor: zoom-in;
+    -webkit-tap-highlight-color: transparent;
 }
 
 .team-photo img {
@@ -1469,6 +1479,166 @@ hr {
     height: 100%;
     object-fit: cover;
     display: block;
+    transition: transform 0.25s ease;
+}
+
+.team-card:hover .team-photo img {
+    transform: scale(1.08);
+}
+
+.team-photo-zoom {
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    font-family: var(--font-heavy);
+    font-size: 0.62rem;
+    line-height: 1;
+    color: var(--ink);
+    pointer-events: none;
+}
+
+/* Lightbox foto tim (CSS-only: checkbox + label) ------------------- */
+.team-toggle {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.team-lightbox {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 9999999;
+    padding: 28px;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+}
+
+.team-toggle:checked + .team-lightbox {
+    display: flex;
+    animation: team-lb-fade 0.18s ease-out;
+}
+
+.team-toggle:checked + .team-lightbox .team-lightbox-figure {
+    animation: team-lb-pop 0.2s ease-out;
+}
+
+.team-lightbox-backdrop {
+    position: absolute;
+    inset: 0;
+    background-color: rgba(17, 17, 17, 0.78);
+    cursor: zoom-out;
+}
+
+.team-lightbox-figure {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    max-width: min(900px, calc(100vw - 56px));
+}
+
+.team-lightbox-figure img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 78vh;
+    object-fit: contain;
+    background-color: #FFFDF4;
+    border: 4px solid var(--ink);
+    border-radius: 12px;
+    box-shadow: 8px 8px 0 var(--yellow);
+}
+
+.team-lightbox-caption {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 1rem;
+    line-height: 1.35;
+    color: #FFFFFF;
+    text-align: center;
+}
+
+.team-lightbox-close {
+    position: absolute;
+    top: 24px;
+    right: 24px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    background-color: var(--yellow);
+    border: 3px solid var(--ink);
+    border-radius: 8px;
+    box-shadow: 4px 4px 0 var(--ink);
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 1.1rem;
+    line-height: 1;
+    color: var(--ink);
+    cursor: pointer;
+    transition: transform 0.06s ease, box-shadow 0.06s ease;
+}
+
+.team-lightbox-close:hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 5px 5px 0 var(--ink);
+}
+
+@keyframes team-lb-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes team-lb-pop {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .team-card,
+    .team-photo img {
+        transition: none;
+    }
+
+    .team-card:hover {
+        transform: none;
+        box-shadow: 5px 5px 0 var(--ink);
+    }
+
+    .team-card:hover .team-photo img {
+        transform: none;
+    }
+
+    .team-toggle:checked + .team-lightbox,
+    .team-toggle:checked + .team-lightbox .team-lightbox-figure {
+        animation: none;
+    }
+
+    .team-lightbox-close {
+        transition: none;
+    }
 }
 
 .team-photo .team-initial {
@@ -1976,31 +2146,74 @@ def _photo_data_uri(path: str | None, max_width: int = 320) -> str | None:
 
 
 def render_team_section() -> None:
-    """'Tentang Kami' band: intro copy + team cards (photo + name + role)."""
-    photos = [_photo_data_uri(member.get("photo")) for member in TEAM_MEMBERS]
-    team_html = "".join(
-        f"""
+    """'Tentang Kami' band: intro copy + team cards (photo + name + role).
+
+    Setiap foto bisa diklik untuk membuka lightbox. Lightbox memakai trik
+    CSS-only (checkbox tersembunyi + <label>), karena <script> tidak
+    dieksekusi di dalam st.markdown.
+    """
+    # Thumbnail kecil untuk kartu, versi 900px hanya untuk lightbox.
+    thumbs = [_photo_data_uri(member.get("photo"), max_width=180) for member in TEAM_MEMBERS]
+    photos = [_photo_data_uri(member.get("photo"), max_width=900) for member in TEAM_MEMBERS]
+
+    overlays: list[str] = []
+    cards: list[str] = []
+
+    for idx, (member, photo, thumb) in enumerate(zip(TEAM_MEMBERS, photos, thumbs), start=1):
+        name = member["name"]
+        role = member["role"]
+        toggle_id = f"team-photo-{idx}"
+
+        if photo:
+            overlays.append(
+                f"""
+        <input type="checkbox" class="team-toggle" id="{toggle_id}" aria-label="Perbesar foto {name}">
+        <div class="team-lightbox" role="dialog" aria-label="Foto {name}">
+            <label class="team-lightbox-backdrop" for="{toggle_id}" aria-label="Tutup foto"></label>
+            <figure class="team-lightbox-figure">
+                <img src="{photo}" alt="Foto {name}">
+                <figcaption class="team-lightbox-caption">{name} · {role}</figcaption>
+            </figure>
+            <label class="team-lightbox-close" for="{toggle_id}" aria-label="Tutup foto">✕</label>
+        </div>
+        """
+            )
+            photo_html = (
+                f'<label class="team-photo" for="{toggle_id}" title="Klik untuk memperbesar">'
+                f'<img src="{thumb or photo}" alt="Foto {name}">'
+                '<span class="team-photo-zoom" aria-hidden="true">⤢</span>'
+                "</label>"
+            )
+        else:
+            photo_html = f'<div class="team-photo"><span class="team-initial">{name[0]}</span></div>'
+
+        cards.append(
+            f"""
         <div class="team-card">
-            <div class="team-photo">{'<img src="' + photo + '" alt="Foto ' + member['name'] + '">' if photo else f'<span class="team-initial">{member["name"][0]}</span>'}</div>
+            {photo_html}
             <div class="team-body">
-                <div class="team-name">{member["name"]}</div>
-                <div class="team-role">{member["role"]}</div>
+                <div class="team-name">{name}</div>
+                <div class="team-role">{role}</div>
             </div>
         </div>
         """
-        for member, photo in zip(TEAM_MEMBERS, photos)
-    )
+        )
 
     st.markdown(
-        f"""
+        re.sub(
+            r"\n\s*",
+            "",
+            f"""
         <div class="team-section">
+            {''.join(overlays)}
             <div class="team-intro">
                 <div class="team-heading">Tentang Kami</div>
                 <p class="team-text">Kenali dosen pembimbing dan tim developer CardioStat yang berkomitmen menghadirkan solusi analisis data kesehatan yang inovatif.</p>
             </div>
-            <div class="team-grid">{team_html}</div>
+            <div class="team-grid">{''.join(cards)}</div>
         </div>
         """,
+        ),
         unsafe_allow_html=True,
     )
 
