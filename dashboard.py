@@ -205,7 +205,7 @@ def _style_fig(fig: go.Figure, height: int = 340, legend: bool = True) -> go.Fig
     """Terapkan gaya plot seragam: grid tipis, font Inter, background transparan."""
     fig.update_layout(
         height=height,
-        margin=dict(l=8, r=8, t=8, b=8),
+        margin=dict(l=14, r=14, t=16, b=14),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family="Inter, sans-serif", size=12, color="#111111"),
@@ -221,6 +221,7 @@ def _style_fig(fig: go.Figure, height: int = 340, legend: bool = True) -> go.Fig
         tickcolor="#111111",
         showgrid=False,
         zeroline=False,
+        automargin=True,
     )
     fig.update_yaxes(
         showline=True,
@@ -231,6 +232,7 @@ def _style_fig(fig: go.Figure, height: int = 340, legend: bool = True) -> go.Fig
         gridcolor="#E3E1D2",
         gridwidth=1,
         zeroline=False,
+        automargin=True,
     )
     return fig
 
@@ -332,14 +334,14 @@ def fig_risk_donut(df: pd.DataFrame) -> go.Figure | None:
         )
     )
     fig.update_layout(
-        height=330,
+        height=320,
         # Legenda diletakkan horizontal di bawah donat supaya donat tetap
         # besar dan tidak bertabrakan di panel sempit (mobile).
-        margin=dict(l=8, r=8, t=6, b=50),
+        margin=dict(l=12, r=12, t=12, b=52),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family="Inter, sans-serif", size=12, color="#111111"),
-        legend=dict(orientation="h", x=0.5, xanchor="center", y=-0.05, yanchor="top", font=dict(size=12)),
+        legend=dict(orientation="h", x=0.5, xanchor="center", y=-0.04, yanchor="top", font=dict(size=12)),
     )
     return fig
 
@@ -383,11 +385,11 @@ def fig_biomarker(df: pd.DataFrame) -> go.Figure | None:
     )
     fig.update_traces(texttemplate="%{text:.1f}", textposition="inside", insidetextfont=dict(color="#FFFFFF", size=12))
     fig.update_layout(bargap=0.45, bargroupgap=0.05)
-    fig.update_yaxes(title=None, range=[0, 100], dtick=20)
-    fig.update_xaxes(title=None)
-    fig = _style_fig(fig, height=330)
+    fig.update_yaxes(title=None, range=[0, 106], dtick=20, automargin=True)
+    fig.update_xaxes(title=None, automargin=True)
+    fig = _style_fig(fig, height=320)
     fig.update_layout(
-        margin=dict(l=8, r=118, t=8, b=8),
+        margin=dict(l=12, r=96, t=16, b=14),
         legend=dict(title=None, orientation="v", x=1.02, y=1.0, xanchor="left", yanchor="top",
                     font=dict(size=11), itemsizing="constant"),
     )
@@ -416,9 +418,9 @@ def fig_continent(df: pd.DataFrame) -> go.Figure | None:
             hovertemplate="%{x}<br>Prevalensi risiko: %{y:.1f}%<extra></extra>",
         )
     )
-    fig.update_yaxes(title=None, range=[0, 100], dtick=20)
-    fig.update_xaxes(title=None)
-    return _style_fig(fig, height=330, legend=False)
+    fig.update_yaxes(title=None, range=[0, 108], dtick=20, automargin=True)
+    fig.update_xaxes(title=None, automargin=True)
+    return _style_fig(fig, height=320, legend=False)
 
 
 def fig_cholesterol_box(df: pd.DataFrame) -> go.Figure | None:
@@ -430,9 +432,14 @@ def fig_cholesterol_box(df: pd.DataFrame) -> go.Figure | None:
     fig.update_traces(line=dict(width=2), boxmean=False)
     fig.update_traces(selector=dict(name=RISK_LABEL[0]), fillcolor="rgba(46,125,219,0.18)")
     fig.update_traces(selector=dict(name=RISK_LABEL[1]), fillcolor="rgba(242,116,59,0.18)")
-    fig.update_yaxes(title=None)
-    fig.update_xaxes(title=None)
-    return _style_fig(fig, height=330)
+    fig.update_yaxes(title=None, automargin=True)
+    fig.update_xaxes(title=None, automargin=True)
+    fig = _style_fig(fig, height=320)
+    fig.update_layout(
+        margin=dict(l=14, r=14, t=16, b=54),
+        legend=dict(title=None, orientation="h", x=0.5, xanchor="center", y=-0.16, yanchor="top", font=dict(size=11)),
+    )
+    return fig
 
 
 def fig_lifestyle(df: pd.DataFrame) -> go.Figure | None:
@@ -492,9 +499,14 @@ def fig_lifestyle(df: pd.DataFrame) -> go.Figure | None:
             )
         )
     fig.update_layout(barmode="group", bargap=0.3, bargroupgap=0.12)
-    fig.update_yaxes(categoryorder="array", categoryarray=list(reversed(order)), title=None)
-    fig.update_xaxes(title=None, range=[0, 100], dtick=25)
-    return _style_fig(fig, height=360)
+    fig.update_yaxes(categoryorder="array", categoryarray=list(reversed(order)), title=None, automargin=True)
+    fig.update_xaxes(title=None, range=[0, 108], dtick=25, automargin=True)
+    fig = _style_fig(fig, height=350)
+    fig.update_layout(
+        margin=dict(l=14, r=18, t=34, b=14),
+        legend=dict(title=None, orientation="h", x=0.5, xanchor="center", y=1.02, yanchor="bottom", font=dict(size=11)),
+    )
+    return fig
 
 
 def fig_corr_heatmap(df: pd.DataFrame) -> go.Figure | None:
@@ -543,10 +555,10 @@ def fig_corr_heatmap(df: pd.DataFrame) -> go.Figure | None:
             ygap=1,
         )
     )
-    fig.update_yaxes(autorange="reversed", title=None, tickfont=dict(size=10), showgrid=False, showline=False)
-    fig.update_xaxes(title=None, tickangle=-45, tickfont=dict(size=9), showgrid=False, showline=False)
-    fig = _style_fig(fig, height=360, legend=False)
-    fig.update_layout(margin=dict(l=66, r=6, t=6, b=58))
+    fig.update_yaxes(autorange="reversed", title=None, tickfont=dict(size=10), showgrid=False, showline=False, automargin=True)
+    fig.update_xaxes(title=None, tickangle=-45, tickfont=dict(size=9), showgrid=False, showline=False, automargin=True)
+    fig = _style_fig(fig, height=350, legend=False)
+    fig.update_layout(margin=dict(l=76, r=18, t=14, b=66))
     return fig
 
 

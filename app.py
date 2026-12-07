@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import html
 import importlib
 import mimetypes
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -17,7 +19,7 @@ import streamlit as st
 import stats_engine
 
 importlib.reload(stats_engine)
-from dashboard import render_dashboard
+from dashboard import ICONS, render_dashboard
 from stats_engine import (
     classify_columns,
     export_results_to_excel,
@@ -103,6 +105,140 @@ MODULE_INFO: dict[str, dict[str, str]] = {
         "criteria": "Korelasi: periksa koefisien (r / ρ) dan p < 0.05. Regresi Berganda: evaluasi R², Adjusted R², uji simultan F (p < 0.05), signifikansi parsial tiap koefisien B, serta VIF (< 5–10 menandakan bebas multikolinearitas serius) dan plot residual.",
         "ref": "Schober et al. (2018); Fox, J. (2016); Field, A. (2018).",
     },
+}
+
+MODULE_FORMULAS: dict[str, list[dict[str, str]]] = {
+    "profil": [
+        # [RUMUS 1.1] -> stats_engine.py (run_profile_and_risk)
+        {
+            "name": "1. Rata-Rata (Mean) & Simpangan Baku Sampel (SD)",
+            "latex": r"\begin{gathered} \bar{x} = \dfrac{1}{n}\displaystyle\sum_{i=1}^{n} x_i \\[14pt] s = \sqrt{\dfrac{\displaystyle\sum_{i=1}^{n}(x_i - \bar{x})^2}{n - 1}} \end{gathered}",
+            "symbols": "`x̄` = rata-rata sampel, `n` = jumlah pasien valid, `x_i` = nilai biomarker pasien ke-i, `s` = simpangan baku sampel (pembagi `n - 1` / koreksi Bessel).",
+            "reason": "Mengukur pusat dan sebaran parameter klinis pasien (misalnya kolesterol atau tekanan darah). Pembagi `n - 1` digunakan karena perhitungan berasal dari data sampel, bukan keseluruhan populasi, sehingga menghasilkan estimasi varians yang tidak bias.",
+        },
+        # [RUMUS 1.2] -> stats_engine.py (run_profile_and_risk)
+        {
+            "name": "2. Standard Error (SE) & 95% Confidence Interval (CI)",
+            "latex": r"\begin{gathered} SE = \dfrac{s}{\sqrt{n}} \\[14pt] CI_{95\%} = \bar{x} \pm t_{0.025,\, n-1} \cdot SE \end{gathered}",
+            "symbols": "`SE` = galat baku rata-rata, `t_{0.025, n-1}` = nilai kritis distribusi-t Student pada α = 0.05 (dua arah) dengan derajat bebas `n - 1`.",
+            "reason": "Rata-rata sampel saja belum menggambarkan ketidakpastian estimasi. `SE` dan `CI 95%` menunjukkan rentang nilai di mana rata-rata populasi pasien yang sebenarnya kemungkinan besar berada dengan tingkat kepercayaan 95%.",
+        },
+        # [RUMUS 1.3] -> stats_engine.py (run_profile_and_risk & _build_frequency_table)
+        {
+            "name": "3. Coefficient of Variation (CV%) & Aturan Sturges",
+            "latex": r"\begin{gathered} CV(\%) = \dfrac{s}{\bar{x}} \times 100\% \\[14pt] k = \lceil \log_2(n) + 1 \rceil \end{gathered}",
+            "symbols": "`CV(%)` = koefisien variasi relatif terhadap mean, `k` = jumlah kelas interval pada tabel distribusi frekuensi.",
+            "reason": "`CV(%)` berguna untuk membandingkan tingkat heterogenitas antar biomarker yang satuannya berbeda (misalnya Kolesterol dalam mg/dL vs BMI dalam kg/m²). Aturan Sturges menentukan jumlah kelas interval yang proporsional terhadap ukuran sampel `n` agar histogram dan tabel frekuensi tidak terlalu padat atau terlalu renggang.",
+        },
+        # [RUMUS 1.4] -> stats_engine.py (CLINICAL_CUTOFFS, _pan_scheme & run_profile_and_risk)
+        {
+            "name": "4. Kategorisasi Risiko: PAN Empiris & PAK Skor Ideal Teoretis",
+            "latex": r"\begin{gathered} \text{PAN (3 Kategori): } \left[\bar{x} - s,\; \bar{x} + s\right] \\[14pt] \text{PAK Ideal: } M_i = \dfrac{X_{\min} + X_{\max}}{2}, \qquad SD_i = \dfrac{X_{\max} - X_{\min}}{6} \end{gathered}",
+            "symbols": "`M_i` = rata-rata teoretis ideal, `SD_i` = simpangan baku teoretis ideal berdasarkan rentang skor minimum (`X_min`) dan maksimum (`X_max`).",
+            "reason": "**PAK Acuan Klinis** dipakai untuk parameter berstandar medis baku (AHA/WHO/NCEP) karena ambang batas risikonya berlaku universal. **PAK Skor Ideal** (`M_i`, `SD_i`) dipakai saat evaluasi mengacu pada batas skala instrumen teoretis (rentang ±3 SD mencakup ~99.7% distribusi normal). **PAN** (`x̄ ± s`) dipakai sebagai norma relatif kelompok saat belum ada ambang klinis tetap.",
+        },
+    ],
+    "asumsi": [
+        # [RUMUS 2.1] -> stats_engine.py (run_assumption_tests)
+        {
+            "name": "1. Uji Normalitas Shapiro–Wilk (W)",
+            "latex": r"W = \dfrac{\left(\displaystyle\sum_{i=1}^{n} a_i x_{(i)}\right)^2}{\displaystyle\sum_{i=1}^{n}(x_i - \bar{x})^2}",
+            "symbols": "`x_{(i)}` = data terurut dari terkecil hingga terbesar, `a_i` = konstanta bobot teoretis dari nilai ekspektasi dan matriks kovarians statistik urutan distribusi normal standar.",
+            "reason": "Shapiro–Wilk dipilih karena memiliki daya uji (statistical power) paling tinggi dibanding uji Kolmogorov–Smirnov untuk mendeteksi penyimpangan distribusi normal. Jika jumlah baris > 5.000, sistem otomatis mengambil 5.000 sampel acak karena batas keandalan komputasi p-value Shapiro–Wilk adalah `n <= 5.000`, sehingga tetap akurat tanpa sensitivitas berlebih.",
+        },
+        # [RUMUS 2.2] -> stats_engine.py (run_assumption_tests)
+        {
+            "name": "2. Uji Homogenitas Varians Levene (Berbasis Median / Brown–Forsythe)",
+            "latex": r"\begin{gathered} W_{\text{Levene}} = \dfrac{(N - k)}{(k - 1)} \cdot \dfrac{\displaystyle\sum_{i=1}^{k} n_i (\bar{Z}_{i\cdot} - \bar{Z}_{\cdot\cdot})^2}{\displaystyle\sum_{i=1}^{k}\displaystyle\sum_{j=1}^{n_i} (Z_{ij} - \bar{Z}_{i\cdot})^2} \\[14pt] Z_{ij} = \left|X_{ij} - \tilde{X}_i\right| \end{gathered}",
+            "symbols": "`Z_{ij}` = selisih absolut nilai pasien terhadap **median** kelompoknya (`X̃_i`), `k` = jumlah kelompok, `N` = total observasi, `n_i` = ukuran kelompok ke-i.",
+            "reason": "Menguji apakah keragaman (varians) antar kelompok pasien setara sebelum menjalankan uji parametrik. Varian Levene berbasis **median** (`center='median'`) digunakan sebagai standar karena jauh lebih tahan (robust) terhadap data klinis yang miring (skewed) atau mengandung nilai ekstrem dibanding uji Bartlett maupun Levene berbasis mean.",
+        },
+    ],
+    "komparasi_2": [
+        # [RUMUS 3.1] -> stats_engine.py (run_two_group_comparison)
+        {
+            "name": "1. Independent t-test (Student vs Welch)",
+            "latex": r"\begin{gathered} t_{\text{Student}} = \dfrac{\bar{x}_1 - \bar{x}_2}{s_p\sqrt{\dfrac{1}{n_1} + \dfrac{1}{n_2}}}, \qquad s_p = \sqrt{\dfrac{(n_1-1)s_1^2 + (n_2-1)s_2^2}{n_1+n_2-2}} \\[16pt] t_{\text{Welch}} = \dfrac{\bar{x}_1 - \bar{x}_2}{\sqrt{\dfrac{s_1^2}{n_1} + \dfrac{s_2^2}{n_2}}} \end{gathered}",
+            "symbols": "`x̄_1, x̄_2` = rata-rata kelompok 1 & 2, `s_1, s_2` = simpangan baku masing-masing kelompok, `s_p` = simpangan baku gabungan (pooled SD).",
+            "reason": "Digunakan untuk menguji perbedaan rata-rata dua kelompok pasien independen (mis. Berisiko vs Tidak Berisiko). Sistem memilih **Student t-test** jika hasil uji Levene homogen (`p >= 0.05`), dan otomatis beralih ke **Welch t-test** jika varians tidak homogen agar tingkat kesalahan tipe I tetap terkendali.",
+        },
+        # [RUMUS 3.2] -> stats_engine.py (run_two_group_comparison)
+        {
+            "name": "2. Uji Mann–Whitney U (Alternatif Nonparametrik)",
+            "latex": r"\begin{gathered} U_1 = R_1 - \dfrac{n_1(n_1 + 1)}{2} \\[14pt] U_2 = n_1 n_2 - U_1 \end{gathered}",
+            "symbols": "`R_1` = jumlah peringkat (rank sum) kelompok 1 setelah seluruh data kedua kelompok digabung dan diurutkan, `n_1, n_2` = ukuran sampel tiap kelompok, `U_1` = statistik uji yang dikembalikan `mannwhitneyu` untuk kelompok 1 (`U_1 + U_2 = n_1 n_2`).",
+            "reason": "Data biomarker klinis sering tidak berdistribusi normal atau memiliki pencilan (outlier). Karena bekerja pada **peringkat data** alih-alih nilai mentah, Mann–Whitney U memberikan hasil perbandingan yang valid dan tidak terdistorsi oleh pencilan.",
+        },
+        # [RUMUS 3.3] -> stats_engine.py (run_two_group_comparison)
+        {
+            "name": "3. Effect Size: Cohen's d & Rank-Biserial Correlation",
+            "latex": r"\begin{gathered} d = \dfrac{\bar{x}_1 - \bar{x}_2}{s_p} \\[14pt] r_{rb} = 1 - \dfrac{2 U_1}{n_1 n_2} \end{gathered}",
+            "symbols": "`d` = besaran efek terstandar untuk t-test (`<0.2` sangat kecil, `0.2–0.5` kecil, `0.5–0.8` sedang, `>=0.8` besar), `r_{rb}` = korelasi rank-biserial yang dihitung langsung dari `U_1` Mann–Whitney.",
+            "reason": "Pada dataset klinis berjumlah ribuan pasien, perbedaan sangat kecil sekalipun bisa menghasilkan `p < 0.05`. `Cohen's d` dan `r_{rb}` mengukur **seberapa besar perbedaan tersebut secara klinis/praktis**, bukan sekadar signifikan secara statistik.",
+        },
+    ],
+    "komparasi_multi": [
+        # [RUMUS 4.1] -> stats_engine.py (run_multi_group_comparison)
+        {
+            "name": "1. One-Way ANOVA (F) & Eta-Squared (η²)",
+            "latex": r"\begin{gathered} F = \dfrac{MS_{\text{between}}}{MS_{\text{within}}} = \dfrac{SS_{\text{between}} / (k - 1)}{SS_{\text{within}} / (N - k)} \\[14pt] \eta^2 = \dfrac{SS_{\text{between}}}{SS_{\text{total}}} \end{gathered}",
+            "symbols": "`SS_between` = jumlah kuadrat antar kelompok, `SS_within` = jumlah kuadrat dalam kelompok, `k` = jumlah kelompok (>=3), `N` = total pasien.",
+            "reason": "Membandingkan >2 kelompok dengan banyak uji-t berulang akan melipatgandakan peluang error positif palsu (Type I error). **One-Way ANOVA** menguji seluruh kelompok secara serentak dalam satu uji omnibus, sedangkan **η²** mengukur proporsi variasi klinis yang dijelaskan oleh perbedaan kelompok.",
+        },
+        # [RUMUS 4.2] -> stats_engine.py (run_multi_group_comparison)
+        {
+            "name": "2. Kruskal–Wallis (H) & Epsilon-Squared (ε²)",
+            "latex": r"\begin{gathered} H = \dfrac{12}{N(N+1)}\displaystyle\sum_{i=1}^{k}\dfrac{R_i^2}{n_i} - 3(N+1) \\[14pt] \varepsilon^2 = \max\!\left(0,\; \dfrac{H - k + 1}{N - k}\right) \end{gathered}",
+            "symbols": "`R_i` = jumlah peringkat pada kelompok ke-i, `n_i` = ukuran kelompok ke-i, `ε²` = estimasi besaran efek nonparametrik (dibatasi minimum `0`).",
+            "reason": "Merupakan padanan nonparametrik dari One-Way ANOVA ketika asumsi normalitas atau homogenitas varians tidak terpenuhi. `ε²` melengkapi nilai H dan p-value agar besar perbedaan antar kelompok tetap terukur.",
+        },
+        # [RUMUS 4.3] -> stats_engine.py (run_multi_group_comparison)
+        {
+            "name": "3. Uji Lanjut Post-Hoc Tukey HSD",
+            "latex": r"HSD = q_{\alpha,\, k,\, N-k} \cdot \sqrt{\dfrac{MS_{\text{within}}}{2}\left(\dfrac{1}{n_i} + \dfrac{1}{n_j}\right)}",
+            "symbols": "`q_{α, k, N-k}` = nilai kritis distribusi Studentized Range, `MS_within` = mean square error dalam kelompok, `n_i, n_j` = ukuran pasangan kelompok yang dibandingkan.",
+            "reason": "Uji omnibus ANOVA hanya memberi tahu bahwa *minimal ada satu pasang* kelompok yang berbeda, bukan pasangan mana yang berbeda. **Tukey HSD** menguji seluruh pasangan kelompok sekaligus sambil mengontrol *Family-Wise Error Rate* (FWER) agar tingkat signifikansi tetap terjaga pada α = 0.05.",
+        },
+    ],
+    "asosiasi": [
+        # [RUMUS 5.1] -> stats_engine.py (run_chi_square_association)
+        {
+            "name": "1. Uji Chi-Square Independensi (χ²)",
+            "latex": r"\begin{gathered} \chi^2 = \displaystyle\sum_{i=1}^{r}\displaystyle\sum_{j=1}^{c} \dfrac{(O_{ij} - E_{ij})^2}{E_{ij}} \\[14pt] E_{ij} = \dfrac{R_i \cdot C_j}{N}, \qquad df = (r-1)(c-1) \end{gathered}",
+            "symbols": "`O_{ij}` = frekuensi observasi pada baris i kolom j, `E_{ij}` = frekuensi harapan jika kedua variabel saling bebas, `R_i` = total baris i, `C_j` = total kolom j (untuk tabel `2×2`, `chi2_contingency` otomatis menerapkan koreksi kontinuitas Yates).",
+            "reason": "Mengukur apakah distribusi proporsi suatu faktor risiko kategorik (mis. Merokok atau Diabetes) berbeda nyata terhadap status risiko serangan jantung dibanding ekspektasi acak. Pemeriksaan syarat **minimum expected count (`E_{ij} >= 5`)** diperlukan agar pendekatan distribusi χ² tetap akurat.",
+        },
+        # [RUMUS 5.2] -> stats_engine.py (run_chi_square_association)
+        {
+            "name": "2. Cramér's V (Kekuatan Asosiasi Kategorik)",
+            "latex": r"V = \sqrt{\dfrac{\chi^2}{N \cdot \min(r - 1,\; c - 1)}}",
+            "symbols": "`N` = total pasien, `r` = jumlah kategori baris, `c` = jumlah kategori kolom, rentang nilai `V` antara `0` (tidak ada asosiasi) hingga `1` (asosiasi sempurna).",
+            "reason": "Nilai statistik `χ²` membesar secara otomatis seiring bertambahnya ukuran sampel `N` dan ukuran tabel. **Cramér's V** menormalkan nilai `χ²` ke skala `0–1` sehingga kekuatan hubungan antar faktor risiko dapat dibandingkan secara adil lintas variabel dan ukuran sampel.",
+        },
+    ],
+    "korelasi_regresi": [
+        # [RUMUS 6.1] -> stats_engine.py (run_correlation)
+        {
+            "name": "1. Korelasi Pearson (r), Spearman (ρ), & Kendall (τ)",
+            "latex": r"\begin{gathered} r = \dfrac{\displaystyle\sum (x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\displaystyle\sum (x_i - \bar{x})^2 \displaystyle\sum (y_i - \bar{y})^2}} \\[16pt] \rho = \text{corr}(\text{rank}(X), \text{rank}(Y)) \qquad;\qquad \tau_b = \dfrac{C - D}{\sqrt{(n_0 - n_1)(n_0 - n_2)}} \end{gathered}",
+            "symbols": "`r` = koefisien korelasi linear Pearson, `ρ` = korelasi peringkat Spearman, `τ_b` = Kendall's tau-b dengan penyesuaian nilai kembar/ties (`n_0 = n(n-1)/2`, `C, D` = pasangan konkordan & diskordan).",
+            "reason": "**Pearson (`r`)** dipilih untuk hubungan linear pada data normal; **Spearman (`ρ`)** dipakai untuk hubungan monoton yang tahan terhadap pencilan atau data tidak normal; **Kendall (`τ_b`)** lebih stabil pada sampel kecil atau data dengan banyak nilai kembar (ties).",
+        },
+        # [RUMUS 6.2] -> stats_engine.py (run_multiple_regression)
+        {
+            "name": "2. Model Regresi Linear Berganda (OLS) & R² / Adjusted R²",
+            "latex": r"\begin{gathered} \hat{Y} = \beta_0 + \displaystyle\sum_{j=1}^{p} \beta_j X_j \\[16pt] R^2 = 1 - \dfrac{SS_{\text{res}}}{SS_{\text{tot}}}, \qquad R^2_{\text{adj}} = 1 - \dfrac{(1 - R^2)(n - 1)}{n - p - 1} \end{gathered}",
+            "symbols": "`Ŷ` = nilai prediksi target, `β_0` = intersep, `β_j` = koefisien parsial prediktor ke-j, `p` = jumlah prediktor, `SS_res` = jumlah kuadrat residual.",
+            "reason": "Berbeda dengan korelasi bivariat, regresi OLS memodelkan pengaruh **simultan** beberapa variabel sekaligus sehingga efek masing-masing prediktor (`β_j`) dikontrol terhadap prediktor lain. `Adjusted R²` digunakan untuk menghukum penambahan prediktor yang tidak informatif agar evaluasi model tidak mengalami *overfitting*.",
+        },
+        # [RUMUS 6.3] -> stats_engine.py (run_multiple_regression)
+        {
+            "name": "3. Uji Simultan (F), Standardized Beta (β*), RMSE & VIF",
+            "latex": r"\begin{gathered} F = \dfrac{R^2 / p}{(1 - R^2)/(n - p - 1)} \qquad;\qquad \beta_j^* = \beta_j \dfrac{s_{X_j}}{s_Y} \\[16pt] \text{RMSE} = \sqrt{\dfrac{1}{n}\displaystyle\sum_{i=1}^{n} e_i^2} \qquad;\qquad \text{VIF}_j = \dfrac{1}{1 - R_j^2} \end{gathered}",
+            "symbols": "`β_j*` = koefisien terstandar (dihitung ekuivalen melalui regresi OLS pada variabel z-score), `e_i = Y_i - Ŷ_i` = residual, `R_j^2` = koefisien determinasi saat `X_j` diregresikan terhadap prediktor lain.",
+            "reason": "**Uji F** memastikan apakah seluruh prediktor secara bersama-sama bermakna. **Std. Beta (`β*`)** menyamakan satuan prediktor (Usia dalam tahun vs Kolesterol dalam mg/dL) agar kontribusi relatifnya dapat diperingkat. **RMSE** mengukur rata-rata galat prediksi dalam satuan asli target, sementara **VIF** mendeteksi multikolinearitas antar prediktor (`VIF >= 5–10` menandakan redundansi tinggi).",
+        },
+    ],
 }
 
 
@@ -329,7 +465,7 @@ p, li, label, .stMarkdown {
     border-radius: 12px !important;
     box-shadow: 8px 8px 0 var(--ink) !important;
     padding: var(--card-pad) !important;
-    gap: 0.8rem !important;
+    gap: 1rem !important;
 }
 
 /* The callout's anchor: the column holding the upload card. */
@@ -356,11 +492,16 @@ p, li, label, .stMarkdown {
 
 /* Keep the inner Streamlit stack tight and predictable */
 .st-key-upload_card [data-testid="stVerticalBlock"] {
-    gap: 0.8rem !important;
+    gap: 1rem !important;
 }
 
 .st-key-upload_card [data-testid="stElementContainer"] {
     margin: 0 !important;
+}
+
+.st-key-upload_card [data-testid="stMarkdown"],
+.st-key-upload_card [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
 }
 
 .dropzone-container {
@@ -499,7 +640,7 @@ p, li, label, .stMarkdown {
     width: 100% !important;
     min-height: 58px !important;
     height: 58px !important;
-    margin-top: 0.15rem !important;
+    margin-top: 2px !important;
     background-color: var(--yellow) !important;
     color: var(--ink) !important;
     border: 3px solid var(--ink) !important;
@@ -733,12 +874,27 @@ div.stButton > button:active,
 }
 
 /* Metrics / cards / expanders ------------------------------------- */
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {
+    align-items: stretch !important;
+}
+
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] > [data-testid="stVerticalBlock"],
+[data-testid="stElementContainer"]:has([data-testid="stMetric"]) {
+    height: 100% !important;
+}
+
 [data-testid="stMetric"] {
     background-color: var(--card) !important;
     border: 3px solid var(--ink) !important;
     padding: 14px 16px !important;
     box-shadow: 4px 4px 0 var(--ink) !important;
     border-radius: 10px !important;
+    min-height: 126px !important;
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: flex-start !important;
+    box-sizing: border-box !important;
 }
 
 [data-testid="stMetricLabel"] {
@@ -786,6 +942,86 @@ div.stButton > button:active,
 
 [class*="st-key-clinical_box"] p + p {
     margin-top: 0.6rem;
+}
+
+[class*="st-key-fcard_"] {
+    background-color: #FFFFFF !important;
+    border: 2px solid var(--ink) !important;
+    border-left: 6px solid var(--yellow) !important;
+    border-radius: 8px !important;
+    padding: 14px 18px 14px !important;
+    margin: 0.45rem 0 0.75rem 0 !important;
+    gap: 0.3rem !important;
+    overflow: visible !important;
+}
+
+[class*="st-key-fcard_"] [data-testid="stElementContainer"] {
+    margin: 0 !important;
+}
+
+[class*="st-key-fcard_"] [data-testid="stMarkdown"],
+[class*="st-key-fcard_"] [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
+    overflow: visible !important;
+}
+
+.formula-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 0.96rem;
+    color: var(--ink);
+    margin: 0 0 4px 0;
+    padding-bottom: 6px;
+    border-bottom: 1.5px solid #E5E3D4;
+}
+
+.formula-meta {
+    font-family: var(--font-body);
+    font-size: 0.9rem;
+    line-height: 1.68;
+    color: var(--ink);
+    margin: 6px 0 0 0;
+}
+
+.formula-meta-item + .formula-meta-item {
+    margin-top: 8px;
+}
+
+.formula-meta code {
+    background-color: #F2F1E4;
+    border: 1px solid #D6D3C4;
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-weight: 600;
+    color: var(--ink);
+    font-size: 0.85em;
+}
+
+/* Prevent Streamlit's .katex-display { overflow-y: hidden } from slicing tall fractions/bars/ceilings */
+[data-testid="stMarkdownContainer"]:has(.katex-display) {
+    overflow: visible !important;
+    margin-bottom: 0 !important;
+    padding: 4px 0 !important;
+}
+
+.katex-display {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    padding: 18px 12px !important;
+    margin: 4px 0 !important;
+    font-size: 1.06rem !important;
+    line-height: 1.7 !important;
+}
+
+.katex-display > .katex {
+    display: inline-block !important;
+    padding: 4px 2px !important;
+    overflow: visible !important;
+    line-height: 1.65 !important;
+}
+
+.katex-display .katex-html {
+    overflow: visible !important;
 }
 
 [data-testid="stDataFrame"] {    border: 2px solid var(--ink);
@@ -898,25 +1134,37 @@ hr {
     color: var(--ink) !important;
 }
 
+/* Multiselect box & tags (Streamlit 1.67 [data-tag] + legacy [data-baseweb="tag"]) */
+[data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]) {
+    border: 2px solid var(--ink) !important;
+    border-radius: 6px !important;
+    background-color: #FFFFFF !important;
+}
+
+[data-testid="stMultiSelect"] [data-tag],
 [data-testid="stMultiSelect"] [data-baseweb="tag"] {
     background-color: var(--yellow) !important;
     color: var(--ink) !important;
-    border: 1px solid var(--ink) !important;
+    border: 1.5px solid var(--ink) !important;
+    border-radius: 5px !important;
+    font-family: var(--font-body) !important;
+    font-weight: 700 !important;
 }
 
-[data-testid="stMultiSelect"] [data-baseweb="tag"] span {
+[data-testid="stMultiSelect"] [data-tag] span,
+[data-testid="stMultiSelect"] [data-tag] button,
+[data-testid="stMultiSelect"] [data-tag] svg,
+[data-testid="stMultiSelect"] [data-baseweb="tag"] span,
+[data-testid="stMultiSelect"] [data-baseweb="tag"] svg {
     color: var(--ink) !important;
     font-family: var(--font-body) !important;
-    font-weight: 600 !important;
+    font-weight: 700 !important;
 }
 
 /* Plotly figures -------------------------------------------------- */
 .js-plotly-plot {
-    border: 2px solid var(--ink);
-    border-radius: 8px;
-    box-shadow: 4px 4px 0 var(--ink);
-    background: #FFFFFF;
-    padding: 6px;
+    background: transparent;
+    max-width: 100%;
 }
 
 /* Dashboard Ringkasan Klinis (mock-up panel) ---------------------- */
@@ -941,8 +1189,22 @@ hr {
     border: 3px solid var(--ink) !important;
     border-radius: 10px !important;
     box-shadow: 5px 5px 0 var(--ink) !important;
-    padding: 16px 20px 4px !important;
+    padding: 16px 22px 24px !important;
     gap: 0.4rem !important;
+}
+
+.st-key-dash_filter_box [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
+}
+
+.st-key-dash_filter_box [data-testid="stSlider"] {
+    padding: 0 10px 10px 10px !important;
+}
+
+.st-key-dash_filter_box [data-testid="stSliderTickBar"] {
+    padding-top: 4px !important;
+    padding-bottom: 2px !important;
+    line-height: 1.25 !important;
 }
 
 .dash-filter-title {
@@ -1028,7 +1290,8 @@ hr {
     height: 27px;
 }
 
-[class*="st-key-dashpanel_"] {
+[class*="st-key-dashpanel_"],
+[class*="st-key-labpanel_"] {
     border: 3px solid var(--ink) !important;
     border-radius: 10px !important;
     box-shadow: 5px 5px 0 var(--ink) !important;
@@ -1036,14 +1299,16 @@ hr {
     background-color: #FFFFFF !important;
     padding: 0 !important;
     gap: 0 !important;
-    margin-bottom: 20px !important;
+    margin-bottom: 18px !important;
 }
 
-[class*="st-key-dashpanel_"] > [data-testid="stVerticalBlock"] {
+[class*="st-key-dashpanel_"] > [data-testid="stVerticalBlock"],
+[class*="st-key-labpanel_"] > [data-testid="stVerticalBlock"] {
     gap: 0 !important;
 }
 
-[class*="st-key-dashpanel_"] [data-testid="stElementContainer"] {
+[class*="st-key-dashpanel_"] [data-testid="stElementContainer"],
+[class*="st-key-labpanel_"] [data-testid="stElementContainer"] {
     margin: 0 !important;
 }
 
@@ -1079,20 +1344,51 @@ hr {
     color: var(--ink);
 }
 
-[class*="st-key-dashpanel_"] [data-testid="stPlotlyChart"] {
-    padding: 4px 8px 6px !important;
+[class*="st-key-dashpanel_"] [data-testid="stMarkdown"],
+[class*="st-key-dashpanel_"] [data-testid="stMarkdownContainer"],
+[class*="st-key-labpanel_"] [data-testid="stMarkdown"],
+[class*="st-key-labpanel_"] [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
 }
 
-[class*="st-key-dashpanel_"] [data-testid="stAlert"] {
+[class*="st-key-dashpanel_"] [data-testid="stElementContainer"]:has([data-testid="stPlotlyChart"]),
+[class*="st-key-labpanel_"] [data-testid="stElementContainer"]:has([data-testid="stPlotlyChart"]) {
+    padding: 10px 12px 12px !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+}
+
+[class*="st-key-dashpanel_"] [data-testid="stPlotlyChart"],
+[class*="st-key-labpanel_"] [data-testid="stPlotlyChart"] {
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    max-width: 100% !important;
+}
+
+[class*="st-key-dashpanel_"] .js-plotly-plot,
+[class*="st-key-dashpanel_"] .js-plotly-plot .plot-container,
+[class*="st-key-dashpanel_"] .js-plotly-plot .svg-container,
+[class*="st-key-labpanel_"] .js-plotly-plot,
+[class*="st-key-labpanel_"] .js-plotly-plot .plot-container,
+[class*="st-key-labpanel_"] .js-plotly-plot .svg-container {
+    max-width: 100% !important;
+    overflow: hidden !important;
+}
+
+[class*="st-key-dashpanel_"] [data-testid="stAlert"],
+[class*="st-key-labpanel_"] [data-testid="stAlert"] {
     margin: 12px !important;
 }
 
 /* Plotly figures di dalam panel tidak perlu bingkai ganda */
-[class*="st-key-dashpanel_"] .js-plotly-plot {
+[class*="st-key-dashpanel_"] .js-plotly-plot,
+[class*="st-key-labpanel_"] .js-plotly-plot {
     border: 0 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     padding: 0 !important;
+    background: transparent !important;
 }
 
 /* Tentang Kami ---------------------------------------------------- */
@@ -1337,7 +1633,7 @@ hr {
     }
 
     .st-key-dash_filter_box {
-        padding: 14px 14px 2px !important;
+        padding: 14px 16px 22px !important;
     }
 
     .section-banner {
@@ -1787,6 +2083,62 @@ def render_stage_3_navbar() -> None:
                     st.rerun()
 
 
+def _format_formula_html(text: str) -> str:
+    """Convert inline markdown bold/italic/code markers safely into HTML for formula cards."""
+    codes: list[str] = []
+
+    def _stash_code(match: re.Match[str]) -> str:
+        idx = len(codes)
+        codes.append(f"<code>{html.escape(match.group(1))}</code>")
+        return f"\x00CODE{idx}\x00"
+
+    stashed = re.sub(r"`([^`]+)`", _stash_code, text)
+    esc = html.escape(stashed)
+    esc = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
+    esc = re.sub(r"\*(.+?)\*", r"<i>\1</i>", esc)
+    for idx, code_html in enumerate(codes):
+        esc = esc.replace(f"\x00CODE{idx}\x00", code_html)
+    return esc
+
+
+def _clean_narrative_for_excel(text: str) -> str:
+    """Strip Markdown/LaTeX markup from narrative text for clean Excel export."""
+    cleaned = text.replace("$\\eta^2$", "η²").replace("$\\varepsilon^2$", "ε²").replace("$\\chi^2$", "χ²")
+    cleaned = cleaned.replace("**", "").replace("*", "")
+    return cleaned
+
+
+def _active_dataset_label() -> str:
+    """Return clean display name of the currently loaded dataset."""
+    name = st.session_state.get("dataset_name") or "Dataset pasien"
+    if name.startswith("upload:"):
+        return name.split(":", 2)[1]
+    if name.startswith("default:"):
+        return name.split(":", 1)[1]
+    return str(name)
+
+
+def render_module_formulas(mod: str) -> None:
+    """Render mathematical formulas, symbol legends, and rationale for Stage 4."""
+    formulas = MODULE_FORMULAS.get(mod, [])
+    if not formulas:
+        return
+    for idx, item in enumerate(formulas):
+        with st.container(key=f"fcard_{mod}_{idx}"):
+            st.markdown(
+                f'<div class="formula-title">{html.escape(item["name"])}</div>',
+                unsafe_allow_html=True,
+            )
+            st.latex(item["latex"])
+            st.markdown(
+                f'<div class="formula-meta">'
+                f'<div class="formula-meta-item"><b>Keterangan Simbol:</b> {_format_formula_html(item["symbols"])}</div>'
+                f'<div class="formula-meta-item"><b>Alasan &amp; Kegunaan Rumus:</b> {_format_formula_html(item["reason"])}</div>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+
 def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> None:
     mod = st.session_state.active_module
     if not mod:
@@ -1804,6 +2156,8 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             f"- **Kriteria Keputusan:** {info['criteria']}\n"
             f"- **Referensi:** *{info['ref']}*"
         )
+    with st.expander("Rumus Matematis & Alasan Penggunaan", expanded=True):
+        render_module_formulas(mod)
 
     num_cols = col_meta["numeric"]
     cat_cols = col_meta["categorical"]
@@ -1960,6 +2314,51 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
         render_stage_5_results(mod, res)
 
 
+def _render_lab_chart(
+    fig: go.Figure,
+    key: str,
+    title: str,
+    *,
+    height: int = 360,
+    bottom_legend: bool = True,
+    margin_override: dict[str, int] | None = None,
+) -> None:
+    """Render a Stage 5 Plotly figure inside a neo-brutalist panel without overflow or clipping."""
+    layout_kwargs: dict[str, Any] = {
+        "title": None,
+        "height": height,
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "font": dict(family="Inter, sans-serif", size=12, color="#111111"),
+        "margin": margin_override or dict(l=16, r=16, t=16, b=58 if bottom_legend else 20),
+    }
+    if bottom_legend:
+        layout_kwargs["legend"] = dict(
+            orientation="h",
+            x=0.5,
+            xanchor="center",
+            y=-0.18,
+            yanchor="top",
+            title=None,
+            font=dict(size=11),
+        )
+    fig.update_layout(**layout_kwargs)
+    fig.update_xaxes(automargin=True)
+    fig.update_yaxes(automargin=True)
+
+    with st.container(key=f"labpanel_{key}"):
+        st.markdown(
+            (
+                '<div class="dash-panel-head">'
+                f'<span class="dash-panel-icon">{ICONS["bars"]}</span>'
+                f'<span class="dash-panel-title">{html.escape(title)}</span>'
+                "</div>"
+            ),
+            unsafe_allow_html=True,
+        )
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+
 def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     st.divider()
     st.markdown('<span class="hero-badge">Tahap 5 — Hasil Uji, Visualisasi & Penjelasan Klinis</span>', unsafe_allow_html=True)
@@ -1968,7 +2367,9 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
         st.markdown(f"**Interpretasi Klinis Otomatis:**\n\n{res['narrative']}")
 
     export_sheets: dict[str, pd.DataFrame] = {
-        "Narasi_Klinis": pd.DataFrame([{"Modul": mod, "Interpretasi Klinis": res["narrative"].replace("**", "").replace("*", "")}])
+        "Narasi_Klinis": pd.DataFrame(
+            [{"Modul": mod, "Interpretasi Klinis": _clean_narrative_for_excel(res["narrative"])}]
+        )
     }
 
     if mod == "profil":
@@ -1987,8 +2388,8 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
         g3, g4 = st.columns(2)
         plot_df = pd.DataFrame({res["col"]: res["series"], "Kategori": res["categories"]})
         with g1:
-            fig_hist = px.histogram(plot_df, x=res["col"], color="Kategori", nbins=30, title=f"Histogram {res['col']}")
-            st.plotly_chart(fig_hist, use_container_width=True)
+            fig_hist = px.histogram(plot_df, x=res["col"], color="Kategori", nbins=30)
+            _render_lab_chart(fig_hist, "profil_hist", f"Histogram {res['col']}", bottom_legend=True)
         with g2:
             risk_plot_df = res["risk_df"].copy()
             risk_plot_df["Label"] = risk_plot_df.apply(
@@ -2000,17 +2401,21 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
                 y="Frekuensi",
                 color="Kategori Risiko",
                 text="Label",
-                title=f"Distribusi {len(risk_plot_df)} Kategori — {res['col']}",
             )
             fig_cat_bar.update_traces(textposition="outside", showlegend=False)
-            fig_cat_bar.update_yaxes(range=[0, float(risk_plot_df["Frekuensi"].max()) * 1.15])
-            st.plotly_chart(fig_cat_bar, use_container_width=True)
+            fig_cat_bar.update_yaxes(range=[0, float(risk_plot_df["Frekuensi"].max()) * 1.22])
+            _render_lab_chart(
+                fig_cat_bar,
+                "profil_cat_bar",
+                f"Distribusi {len(risk_plot_df)} Kategori — {res['col']}",
+                bottom_legend=False,
+            )
         with g3:
-            fig_box = px.box(plot_df, y=res["col"], title=f"Boxplot {res['col']}", color_discrete_sequence=["#991b1b"])
-            st.plotly_chart(fig_box, use_container_width=True)
+            fig_box = px.box(plot_df, y=res["col"], color_discrete_sequence=["#991b1b"])
+            _render_lab_chart(fig_box, "profil_box", f"Boxplot {res['col']}", bottom_legend=False)
         with g4:
-            fig_vio = px.violin(plot_df, y=res["col"], box=True, title=f"Violin Plot {res['col']}", color_discrete_sequence=["#b91c1c"])
-            st.plotly_chart(fig_vio, use_container_width=True)
+            fig_vio = px.violin(plot_df, y=res["col"], box=True, color_discrete_sequence=["#b91c1c"])
+            _render_lab_chart(fig_vio, "profil_vio", f"Violin Plot {res['col']}", bottom_legend=False)
 
         with st.expander("Detail Kategorisasi per Pasien (500 Baris Pertama)"):
             st.dataframe(res["detail_df"].head(500), use_container_width=True, hide_index=True)
@@ -2024,7 +2429,7 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
         st.dataframe(res["summary_df"], use_container_width=True, hide_index=True)
 
         qq_df = res["qq_df"]
-        fig_qq = px.scatter(qq_df, x="Theoretical Quantiles", y="Sample Quantiles", title=f"Normal Q-Q Plot ({res['col']})", opacity=0.6)
+        fig_qq = px.scatter(qq_df, x="Theoretical Quantiles", y="Sample Quantiles", opacity=0.6)
         slope, intercept = np.polyfit(qq_df["Theoretical Quantiles"], qq_df["Sample Quantiles"], 1)
         line_x = np.array([qq_df["Theoretical Quantiles"].min(), qq_df["Theoretical Quantiles"].max()])
         fig_qq.add_trace(go.Scatter(x=line_x, y=slope * line_x + intercept, mode="lines", name="Garis Normal", line=dict(color="#991b1b", width=2)))
@@ -2032,18 +2437,22 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
         if res.get("group_col"):
             g_left, g_right = st.columns(2)
             with g_left:
-                st.plotly_chart(fig_qq, use_container_width=True)
+                _render_lab_chart(fig_qq, "asumsi_qq", f"Normal Q-Q Plot ({res['col']})", bottom_legend=True)
             with g_right:
                 fig_hom = px.box(
                     res["clean_df"],
                     x=res["group_col"],
                     y=res["col"],
                     color=res["group_col"],
-                    title=f"Sebaran {res['col']} per Kelompok ({res['group_col']})",
                 )
-                st.plotly_chart(fig_hom, use_container_width=True)
+                _render_lab_chart(
+                    fig_hom,
+                    "asumsi_hom",
+                    f"Sebaran {res['col']} per Kelompok ({res['group_col']})",
+                    bottom_legend=True,
+                )
         else:
-            st.plotly_chart(fig_qq, use_container_width=True)
+            _render_lab_chart(fig_qq, "asumsi_qq", f"Normal Q-Q Plot ({res['col']})", bottom_legend=True)
 
         export_sheets["Uji_Asumsi"] = res["summary_df"]
 
@@ -2060,9 +2469,13 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
                 x=res["group_col"],
                 y=res["col"],
                 color=res["group_col"],
-                title=f"Perbandingan {res['col']} menurut {res['group_col']}",
             )
-            st.plotly_chart(fig_box, use_container_width=True)
+            _render_lab_chart(
+                fig_box,
+                "komparasi2_box",
+                f"Perbandingan {res['col']} menurut {res['group_col']}",
+                bottom_legend=True,
+            )
 
         export_sheets["Statistik_Kelompok"] = res["group_df"]
         export_sheets["Hasil_Uji_2_Kelompok"] = res["test_df"]
@@ -2080,9 +2493,13 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
                 x=res["group_col"],
                 y=res["col"],
                 color=res["group_col"],
-                title=f"Perbandingan {res['col']} antar {res['group_col']}",
             )
-            st.plotly_chart(fig_box, use_container_width=True)
+            _render_lab_chart(
+                fig_box,
+                "komparasimulti_box",
+                f"Perbandingan {res['col']} antar {res['group_col']}",
+                bottom_legend=True,
+            )
 
         st.subheader("Uji Lanjut Post-Hoc Tukey HSD")
         st.dataframe(res["tukey_df"], use_container_width=True, hide_index=True)
@@ -2106,9 +2523,13 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
                 y="Jumlah Pasien",
                 color=res["col_col"],
                 barmode="group",
-                title=f"Grafik Batang Berkelompok: {res['row_col']} vs {res['col_col']}",
             )
-            st.plotly_chart(fig_bar, use_container_width=True)
+            _render_lab_chart(
+                fig_bar,
+                "asosiasi_bar",
+                f"Grafik Batang Berkelompok: {res['row_col']} vs {res['col_col']}",
+                bottom_legend=True,
+            )
 
         export_sheets["Hasil_Chi_Square"] = res["test_df"]
         export_sheets["Tabel_Kontingensi"] = res["crosstab_df"]
@@ -2126,11 +2547,18 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
                     color_continuous_scale="RdBu_r",
                     zmin=-1,
                     zmax=1,
-                    title=f"Heatmap Korelasi {res['method']}",
                 )
-                st.plotly_chart(fig_heat, use_container_width=True)
+                fig_heat.update_xaxes(tickangle=-35)
+                _render_lab_chart(
+                    fig_heat,
+                    "korelasi_heat",
+                    f"Heatmap Korelasi {res['method']}",
+                    height=410,
+                    bottom_legend=False,
+                    margin_override=dict(l=16, r=24, t=16, b=24),
+                )
 
-            export_sheets["Matriks_Korelasi"] = res["corr_matrix"].reset_index()
+            export_sheets["Matriks_Korelasi"] = res["corr_matrix"].reset_index().rename(columns={"index": "Variabel"})
             export_sheets["Pasangan_Korelasi"] = res["pairs_df"]
         else:
             c1, c2 = st.columns([1, 1.5])
@@ -2142,11 +2570,15 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
                     x=res["fitted"],
                     y=res["residuals"],
                     labels={"x": f"Nilai Prediksi ({res['target']})", "y": "Residual"},
-                    title="Plot Residual vs Nilai Prediksi",
                     opacity=0.5,
                 )
                 fig_res.add_hline(y=0, line_dash="dash", line_color="#991b1b")
-                st.plotly_chart(fig_res, use_container_width=True)
+                _render_lab_chart(
+                    fig_res,
+                    "regresi_res",
+                    "Plot Residual vs Nilai Prediksi",
+                    bottom_legend=False,
+                )
 
             st.subheader("Koefisien Regresi Linear Berganda, Std. Beta & VIF")
             st.dataframe(res["coef_df"], use_container_width=True, hide_index=True)
@@ -2158,7 +2590,11 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
             export_sheets["Koefisien_Regresi"] = res["coef_df"]
             export_sheets["Statistik_Residual"] = res["resid_stats_df"]
 
-    excel_bytes = export_results_to_excel(export_sheets)
+    excel_bytes = export_results_to_excel(
+        export_sheets,
+        module_title=MODULE_INFO[mod]["title"],
+        dataset_name=_active_dataset_label(),
+    )
     st.download_button(
         label="Unduh Laporan Hasil Analisis (.xlsx)",
         data=excel_bytes,
