@@ -559,6 +559,15 @@ p, li, label, .stMarkdown {
     font-family: var(--font-body) !important;
 }
 
+/* Eliminate Streamlit's 33%-opacity stale dimming flash on clicks/reruns */
+[data-testid="stAppViewContainer"] [data-stale="true"],
+[data-testid="stMain"] [data-stale="true"],
+[data-testid="stElementContainer"][data-stale="true"],
+[data-testid="stVerticalBlock"][data-stale="true"] {
+    opacity: 1 !important;
+    transition: none !important;
+}
+
 /* Navbar ---------------------------------------------------------- */
 .full-width-header-wrapper {
     position: fixed;
@@ -585,11 +594,12 @@ p, li, label, .stMarkdown {
     background-size: 200% 100%;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.14s ease;
+    transition: opacity 0.18s ease 0s;
 }
 
-body:has([data-stale="true"]) .full-width-header-wrapper::after {
+body:not(.cs-transitioning):not(:has(#cs-instant-loader)):not(:has(.cs-scroll-mask)):not(:has(.cs-loader-backdrop)):has([data-stale="true"]) .full-width-header-wrapper::after {
     opacity: 1;
+    transition: opacity 0.18s ease 0.45s;
     animation: cs-bar-slide 1.1s linear infinite;
 }
 
@@ -708,7 +718,37 @@ body:has([data-stale="true"]) .full-width-header-wrapper::after {
     100% { transform: translateX(220%); }
 }
 
-/* Mask that hides the scroll jump when returning to Stage 4 -------- */
+/* Client-side 0ms instant loader + unified scroll mask --------------- */
+.cs-instant-loader {
+    position: fixed;
+    inset: 0;
+    z-index: 100001;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background-color: rgba(248, 248, 238, 0.90);
+    backdrop-filter: blur(2.5px);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s ease-out;
+}
+
+.cs-instant-loader.is-opaque {
+    background-color: var(--bg);
+    backdrop-filter: none;
+}
+
+.cs-instant-loader.is-visible {
+    opacity: 1;
+}
+
+.cs-instant-loader.is-hiding {
+    opacity: 0 !important;
+    transition: opacity 0.22s ease !important;
+}
+
+/* Mask that hides the scroll jump when transitioning views ---------- */
 [data-testid="stElementContainer"]:has(.cs-scroll-mask) {
     position: fixed !important;
     inset: 0 !important;
@@ -724,10 +764,18 @@ body:has([data-stale="true"]) .full-width-header-wrapper::after {
 .cs-scroll-mask {
     position: fixed;
     inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
     background-color: var(--bg);
     opacity: 1;
     /* Safety net: fade out on its own if JS never reveals it. */
-    animation: cs-mask-auto-hide 0.25s ease 3s forwards;
+    animation: cs-mask-auto-hide 0.25s ease 3.5s forwards;
+}
+
+body:has(#cs-instant-loader) .cs-scroll-mask .cs-loader-card {
+    visibility: hidden;
 }
 
 @keyframes cs-mask-auto-hide {
@@ -736,18 +784,19 @@ body:has([data-stale="true"]) .full-width-header-wrapper::after {
 
 /* Smooth view & card entrance ------------------------------------- */
 @keyframes cs-fade-up {
-    from { opacity: 0; transform: translateY(8px); }
+    from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: translateY(0); }
 }
 
 .formula-hero-card,
 [class*="st-key-fsheet_"],
 [class*="st-key-clinical_box"],
-[class*="st-key-labpanel_"],
-[class*="st-key-dashpanel_"],
-.stat-card,
-[class*="st-key-bordered_"] {
-    animation: cs-fade-up 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+[class*="st-key-labpanel_"] {
+    animation: cs-fade-up 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[class*="st-key-modnav_"] button {
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.14s ease, transform 0.12s ease !important;
 }
 
 .main-header-container {
@@ -2309,16 +2358,15 @@ hr {
     }
 
     .full-width-header-wrapper::after,
+    .cs-instant-loader,
+    .cs-scroll-mask,
     .cs-loader-backdrop,
     .cs-ecg-pulse,
     .cs-loader-bar-fill,
     .formula-hero-card,
     [class*="st-key-fsheet_"],
     [class*="st-key-clinical_box"],
-    [class*="st-key-labpanel_"],
-    [class*="st-key-dashpanel_"],
-    .stat-card,
-    [class*="st-key-bordered_"] {
+    [class*="st-key-labpanel_"] {
         animation: none !important;
         transition: none !important;
     }
@@ -2962,6 +3010,9 @@ def init_session_state() -> None:
         "tabs_version": 0,
         "scroll_target": None,
         "scroll_nonce": 0,
+        "transition_label": None,
+        "loader_done_nonce": 0,
+        "loader_dismissed_nonce": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -3092,6 +3143,35 @@ def render_footer() -> None:
     )
 
 
+def _dismiss_upload_error() -> None:
+    st.session_state.upload_error = None
+
+
+def _load_default_dataset() -> None:
+    """Callback single-rerun untuk tombol Muat Dataset Pasien Jantung."""
+    if not DEFAULT_DATASET_PATH.exists():
+        st.session_state.upload_error = f"Dataset bawaan tidak ditemukan di: `{DEFAULT_DATASET_PATH}`"
+        st.session_state.loader_done_nonce += 1
+        return
+    try:
+        df, bp_parsed = load_dataset(DEFAULT_DATASET_PATH)
+        st.session_state.df = df
+        st.session_state.dataset_name = "default:heart_attack_prediction_dataset.csv"
+        st.session_state.bp_parsed = bp_parsed
+        st.session_state.active_module = None
+        st.session_state.analysis_result = None
+        st.session_state.analysis_module_ran = None
+        st.session_state.table_page = 1
+        st.session_state.default_tab = MAIN_TAB_DASHBOARD
+        st.session_state.upload_error = None
+        st.session_state.scroll_target = "dashboard_top"
+        st.session_state.scroll_nonce += 1
+        st.session_state.transition_label = "Memuat dataset pasien jantung..."
+    except Exception as exc:
+        st.session_state.upload_error = f"Gagal memuat dataset bawaan: {exc}"
+        st.session_state.loader_done_nonce += 1
+
+
 def render_stage_1_upload() -> None:
     st.markdown('<div class="bg-deco-circle" aria-hidden="true"></div>', unsafe_allow_html=True)
 
@@ -3102,9 +3182,12 @@ def render_stage_1_upload() -> None:
         with err_col:
             st.error(st.session_state.upload_error)
         with dismiss_col:
-            if st.button("Tutup", key="dismiss_upload_error", use_container_width=True):
-                st.session_state.upload_error = None
-                st.rerun()
+            st.button(
+                "Tutup",
+                key="dismiss_upload_error",
+                use_container_width=True,
+                on_click=_dismiss_upload_error,
+            )
 
     with st.container(key="hero_row"):
         col_hero, col_card = st.columns([1, 1], gap="large")
@@ -3170,14 +3253,15 @@ def render_stage_1_upload() -> None:
                     key=f"dataset_uploader_{uploader_version}",
                 )
 
-                load_default = st.button(
+                st.button(
                     "Muat Dataset Pasien Jantung →",
                     type="primary",
                     use_container_width=True,
                     key="load_dataset_btn",
+                    on_click=_load_default_dataset,
                 )
 
-    # Handling logic (same as before)
+    # Handling logic for uploaded file (drag/drop or file picker)
     if uploaded_file is not None:
         if st.session_state.dataset_name != f"upload:{uploaded_file.name}:{uploaded_file.size}":
             try:
@@ -3191,6 +3275,9 @@ def render_stage_1_upload() -> None:
                 st.session_state.table_page = 1
                 st.session_state.default_tab = MAIN_TAB_DASHBOARD
                 st.session_state.upload_error = None
+                st.session_state.scroll_target = "dashboard_top"
+                st.session_state.scroll_nonce += 1
+                st.session_state.transition_label = "Membuka ringkasan dataset..."
                 st.rerun()
             except Exception as exc:
                 # The uploader widget is visually hidden, so reset it to
@@ -3198,24 +3285,6 @@ def render_stage_1_upload() -> None:
                 st.session_state.upload_error = f"Gagal membaca file: {exc}"
                 st.session_state.uploader_version += 1
                 st.rerun()
-
-    if load_default:
-        if not DEFAULT_DATASET_PATH.exists():
-            st.error(f"Dataset bawaan tidak ditemukan di: `{DEFAULT_DATASET_PATH}`")
-        else:
-            try:
-                with _cardio_loader("Memuat dataset pasien jantung...", min_seconds=0.35):
-                    df, bp_parsed = load_dataset(DEFAULT_DATASET_PATH)
-                st.session_state.df = df
-                st.session_state.dataset_name = "default:heart_attack_prediction_dataset.csv"
-                st.session_state.bp_parsed = bp_parsed
-                st.session_state.active_module = None
-                st.session_state.analysis_result = None
-                st.session_state.table_page = 1
-                st.session_state.default_tab = MAIN_TAB_DASHBOARD
-                st.rerun()
-            except Exception as exc:
-                st.error(f"Gagal memuat dataset bawaan: {exc}")
 
     render_team_section()
 
@@ -3382,6 +3451,15 @@ def render_stage_2_preview(df: pd.DataFrame) -> None:
     st.dataframe(filtered_df.iloc[start_idx:end_idx], use_container_width=True, hide_index=True)
 
 
+def _select_module(mod_key: str) -> None:
+    """Callback single-rerun saat berpindah modul analisis di Tahap 3."""
+    if st.session_state.active_module == mod_key:
+        return
+    st.session_state.active_module = mod_key
+    st.session_state.analysis_result = None
+    st.session_state.analysis_module_ran = None
+
+
 def render_stage_3_navbar() -> None:
     st.divider()
     st.markdown('<span class="hero-badge">Tahap 3 — Bilah Pilihan Analisis Horizontal</span>', unsafe_allow_html=True)
@@ -3390,16 +3468,14 @@ def render_stage_3_navbar() -> None:
         is_active = st.session_state.active_module == mod_key
         with cols[idx]:
             with st.container(key=f"modnav_{mod_key}"):
-                if st.button(
+                st.button(
                     mod_label,
                     key=f"nav_{mod_key}",
                     type="primary" if is_active else "secondary",
                     use_container_width=True,
-                ):
-                    st.session_state.active_module = mod_key
-                    st.session_state.analysis_result = None
-                    st.session_state.analysis_module_ran = None
-                    st.rerun()
+                    on_click=_select_module,
+                    args=(mod_key,),
+                )
 
 
 def _format_formula_html(text: str) -> str:
@@ -3437,25 +3513,29 @@ def _active_dataset_label() -> str:
     return str(name)
 
 
+def _loader_card_html(message: str) -> str:
+    """Return shared CardioStat ECG loading card HTML markup."""
+    safe_msg = html.escape(message)
+    return (
+        '<div class="cs-loader-card">'
+        '<div class="cs-loader-ecg" aria-hidden="true">'
+        '<svg viewBox="0 0 124 36">'
+        '<polyline class="cs-ecg-track" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>'
+        '<polyline class="cs-ecg-pulse" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>'
+        "</svg>"
+        "</div>"
+        f'<div class="cs-loader-title">{safe_msg}</div>'
+        '<div class="cs-loader-bar"><div class="cs-loader-bar-fill"></div></div>'
+        "</div>"
+    )
+
+
 @contextmanager
 def _cardio_loader(message: str, min_seconds: float = 0.30):
-    """Show a temporary CardioStat-themed ECG loading overlay during transitions."""
+    """Show a temporary CardioStat-themed ECG loading overlay during file uploads."""
     slot = st.empty()
     slot.markdown(
-        f"""
-        <div class="cs-loader-backdrop" role="status" aria-live="polite">
-            <div class="cs-loader-card">
-                <div class="cs-loader-ecg" aria-hidden="true">
-                    <svg viewBox="0 0 124 36">
-                        <polyline class="cs-ecg-track" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>
-                        <polyline class="cs-ecg-pulse" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>
-                    </svg>
-                </div>
-                <div class="cs-loader-title">{html.escape(message)}</div>
-                <div class="cs-loader-bar"><div class="cs-loader-bar-fill"></div></div>
-            </div>
-        </div>
-        """,
+        f'<div class="cs-loader-backdrop" role="status" aria-live="polite">{_loader_card_html(message)}</div>',
         unsafe_allow_html=True,
     )
     started = time.perf_counter()
@@ -3471,59 +3551,229 @@ def _cardio_loader(message: str, min_seconds: float = 0.30):
         slot.empty()
 
 
-def _render_scroll_mask() -> None:
-    """Render a full-screen mask that hides the scroll jump on return.
-
-    The mask is shown as the very first element of the returning run, so the
-    browser never paints the transient "top of page" state while the viewport
-    is being scrolled back to the Stage 4 button. ``_trigger_scroll`` (or the
-    CSS safety animation) fades it out once the target is in place.
-    """
-    st.markdown('<div class="cs-scroll-mask" aria-hidden="true"></div>', unsafe_allow_html=True)
-
-
-def _install_scroll_saver() -> None:
-    """Remember the exact scroll offset when the formula button is clicked.
-
-    The value is kept in ``sessionStorage`` so the returning run can put the
-    viewport back exactly where the user left it (instead of approximating via
-    an anchor), and it survives Streamlit's reruns.
-    """
-    components.html(
-        """
-        <script>
-        (function() {
-            var p = window.parent;
-            if (!p || !p.document || p.__csScrollSaverInstalled) return;
-            p.__csScrollSaverInstalled = true;
-            p.document.addEventListener('click', function(e) {
-                var btn = e.target && e.target.closest ? e.target.closest('button') : null;
-                if (!btn || btn.innerText.indexOf('Lihat Detail Rumus') === -1) return;
-                var sc = p.document.querySelector('[data-testid="stMain"]')
-                    || p.document.scrollingElement || p.document.documentElement;
-                if (!sc) return;
-                try {
-                    p.sessionStorage.setItem('cs_return_scroll', String(sc.scrollTop));
-                } catch (err) {}
-            }, true);
-        })();
-        </script>
-        """,
-        height=0,
+def _render_scroll_mask(target: Any | None = None, message: str = "Memuat halaman...") -> None:
+    """Render a full-screen mask + CardioStat ECG card inside a fixed slot."""
+    renderer = target if target is not None else st
+    renderer.markdown(
+        f'<div class="cs-scroll-mask" role="status" aria-live="polite">{_loader_card_html(message)}</div>',
+        unsafe_allow_html=True,
     )
 
 
-def _trigger_scroll(target: str) -> None:
-    """Scroll the parent Streamlit viewport to the top or Stage 4 anchor.
+def _install_transition_bridge(target: Any | None = None, view_mode: str = "main") -> None:
+    """Install 0ms client-side loader overlay & scroll saver on parent document clicks."""
+    bridge_nonce = f"{view_mode}_{st.session_state.get('tabs_version', 0)}_{st.session_state.get('scroll_nonce', 0)}"
+    html_code = f"""
+        <script>
+        /* bridge-nonce: {bridge_nonce} */
+        (function() {{
+            var p = window.parent;
+            if (!p || !p.document) return;
+            var doc = p.document;
 
-    The repositioning is applied immediately and then re-applied across a few
-    animation frames while the freshly mounted layout settles. When a scroll
-    mask is on screen, it is only faded out after the target is reached, so the
-    user never sees the viewport jump to the top first.
-    """
+            var now = function() {{
+                return p.performance ? p.performance.now() : Date.now();
+            }};
+
+            var findActiveScroller = function() {{
+                var candidates = [
+                    doc.querySelector('section[data-testid="stMain"]'),
+                    doc.querySelector('[data-testid="stMain"]'),
+                    doc.querySelector('[data-testid="stAppViewContainer"]'),
+                    doc.scrollingElement,
+                    doc.documentElement,
+                    doc.body,
+                ].filter(Boolean);
+                return candidates.find(function(el) {{
+                    return el.scrollHeight > el.clientHeight + 5;
+                }}) || candidates[0] || null;
+            }};
+
+            var saveScrollOffset = function() {{
+                var sc = findActiveScroller();
+                if (!sc) return;
+                try {{
+                    p.sessionStorage.setItem('cs_return_scroll', String(Math.round(sc.scrollTop)));
+                    p.__csScrollSavedAt = now();
+                }} catch (err) {{}}
+            }};
+
+            p.__csHideLoader = function() {{
+                if (p.__csLoaderFailsafe) {{
+                    clearTimeout(p.__csLoaderFailsafe);
+                    p.__csLoaderFailsafe = null;
+                }}
+                p.__csLoaderActive = false;
+                if (doc.body) {{
+                    doc.body.classList.remove('cs-transitioning');
+                }}
+                var el = doc.getElementById('cs-instant-loader');
+                if (!el) return;
+                el.classList.remove('is-visible');
+                el.classList.add('is-hiding');
+                setTimeout(function() {{
+                    if (el.parentNode) el.parentNode.removeChild(el);
+                }}, 240);
+            }};
+
+            p.__csShowLoader = function(message, opaque) {{
+                if (!doc.body) return;
+                if (p.__csLoaderFailsafe) {{
+                    clearTimeout(p.__csLoaderFailsafe);
+                    p.__csLoaderFailsafe = null;
+                }}
+                var oldEl = doc.getElementById('cs-instant-loader');
+                if (oldEl && oldEl.parentNode) {{
+                    oldEl.parentNode.removeChild(oldEl);
+                }}
+
+                var overlay = doc.createElement('div');
+                overlay.id = 'cs-instant-loader';
+                overlay.className = 'cs-instant-loader' + (opaque ? ' is-opaque' : '');
+                overlay.setAttribute('role', 'status');
+                overlay.setAttribute('aria-live', 'polite');
+                overlay.innerHTML =
+                    '<div class="cs-loader-card">' +
+                    '  <div class="cs-loader-ecg" aria-hidden="true">' +
+                    '    <svg viewBox="0 0 124 36">' +
+                    '      <polyline class="cs-ecg-track" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>' +
+                    '      <polyline class="cs-ecg-pulse" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>' +
+                    '    </svg>' +
+                    '  </div>' +
+                    '  <div class="cs-loader-title"></div>' +
+                    '  <div class="cs-loader-bar"><div class="cs-loader-bar-fill"></div></div>' +
+                    '</div>';
+                var titleNode = overlay.querySelector('.cs-loader-title');
+                if (titleNode) {{
+                    titleNode.textContent = message || 'Memuat...';
+                }}
+
+                doc.body.classList.add('cs-transitioning');
+                doc.body.appendChild(overlay);
+                void overlay.offsetWidth;
+                overlay.classList.add('is-visible');
+
+                p.__csLoaderActive = true;
+                p.__csLoaderShownAt = now();
+                p.__csLoaderFailsafe = setTimeout(function() {{
+                    if (typeof p.__csHideLoader === 'function') p.__csHideLoader();
+                }}, 5500);
+            }};
+
+            if (p.__csPointerHandler) {{
+                try {{
+                    doc.removeEventListener('pointerdown', p.__csPointerHandler, true);
+                }} catch (err) {{}}
+            }}
+            if (p.__csClickHandler) {{
+                try {{
+                    doc.removeEventListener('click', p.__csClickHandler, false);
+                }} catch (err) {{}}
+            }}
+
+            var pointerHandler = function(e) {{
+                var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+                var label = btn.innerText || btn.textContent || '';
+                if (label.indexOf('Lihat Detail Rumus') !== -1) {{
+                    saveScrollOffset();
+                }}
+            }};
+
+            var clickHandler = function(e) {{
+                var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+                var label = btn.innerText || btn.textContent || '';
+                if (label.indexOf('Lihat Detail Rumus') !== -1) {{
+                    if (!p.__csScrollSavedAt || (now() - p.__csScrollSavedAt) > 500) {{
+                        saveScrollOffset();
+                    }}
+                    p.__csShowLoader('Membuka referensi rumus...', true);
+                }} else if (label.indexOf('Kembali ke Halaman Sebelumnya') !== -1) {{
+                    p.__csShowLoader('Kembali ke halaman sebelumnya...', true);
+                }} else if (label.indexOf('Jalankan Analisis') !== -1) {{
+                    p.__csShowLoader('Menjalankan analisis statistik...', false);
+                }} else if (label.indexOf('Muat Dataset Pasien Jantung') !== -1) {{
+                    p.__csShowLoader('Memuat dataset pasien jantung...', true);
+                }} else if (label.indexOf('Ganti Dataset') !== -1) {{
+                    p.__csShowLoader('Kembali ke halaman unggah...', true);
+                }}
+            }};
+
+            p.__csPointerHandler = pointerHandler;
+            p.__csClickHandler = clickHandler;
+            doc.addEventListener('pointerdown', pointerHandler, true);
+            doc.addEventListener('click', clickHandler, false);
+        }})();
+        </script>
+        """
+    if target is not None:
+        with target:
+            components.html(html_code, height=0)
+    else:
+        components.html(html_code, height=0)
+
+
+def _dismiss_instant_loader(container: Any | None = None) -> None:
+    """Dismiss the client-side loader overlay smoothly after rerun paints Stage 5/errors."""
+    nonce = int(st.session_state.get("loader_done_nonce", 0))
+    html_code = f"""
+        <script>
+        /* dismiss-nonce: {nonce} */
+        (function() {{
+            var p = window.parent;
+            if (!p || !p.document) return;
+            var doc = p.document;
+            var now = function() {{
+                return p.performance ? p.performance.now() : Date.now();
+            }};
+            var shownAt = (p.__csLoaderActive && typeof p.__csLoaderShownAt === 'number')
+                ? p.__csLoaderShownAt
+                : now();
+            var minDelay = p.__csLoaderActive ? Math.max(0, 340 - (now() - shownAt)) : 0;
+
+            var finish = function() {{
+                var finishPaint = function() {{
+                    if (typeof p.__csHideLoader === 'function') p.__csHideLoader();
+                    var mask = doc.querySelector('.cs-scroll-mask');
+                    if (mask) {{
+                        mask.style.animation = 'none';
+                        mask.style.transition = 'opacity 0.22s ease';
+                        mask.style.opacity = '0';
+                        mask.style.pointerEvents = 'none';
+                        setTimeout(function() {{
+                            mask.style.visibility = 'hidden';
+                        }}, 240);
+                    }}
+                }};
+                if (p.requestAnimationFrame) {{
+                    p.requestAnimationFrame(function() {{
+                        p.requestAnimationFrame(finishPaint);
+                    }});
+                }} else {{
+                    setTimeout(finishPaint, 32);
+                }}
+            }};
+
+            if (minDelay > 0) {{
+                setTimeout(finish, minDelay);
+            }} else {{
+                finish();
+            }}
+        }})();
+        </script>
+        """
+    if container is not None:
+        with container:
+            components.html(html_code, height=0)
+    else:
+        components.html(html_code, height=0)
+
+
+def _trigger_scroll(target: str, container: Any | None = None) -> None:
+    """Scroll the parent Streamlit viewport to the top or saved Stage 4 offset, then reveal."""
     nonce = int(st.session_state.get("scroll_nonce", 0))
-    components.html(
-        f"""
+    html_code = f"""
         <script>
         /* nonce: {nonce} */
         (function() {{
@@ -3546,13 +3796,16 @@ def _trigger_scroll(target: str) -> None:
 
             const mask = doc.querySelector('.cs-scroll-mask');
             const reveal = () => {{
+                if (typeof parentWin.__csHideLoader === 'function') {{
+                    parentWin.__csHideLoader();
+                }}
                 if (!mask) return;
                 mask.style.animation = 'none';
                 mask.style.transition = 'opacity 0.22s ease';
                 mask.style.opacity = '0';
+                mask.style.pointerEvents = 'none';
                 setTimeout(() => {{
-                    const box = mask.closest('[data-testid="stElementContainer"]');
-                    if (box) box.style.display = 'none';
+                    mask.style.visibility = 'hidden';
                 }}, 240);
             }};
 
@@ -3574,16 +3827,20 @@ def _trigger_scroll(target: str) -> None:
             }};
 
             let savedTop = NaN;
-            try {{
-                savedTop = parseFloat(parentWin.sessionStorage.getItem("cs_return_scroll") || "NaN");
-            }} catch (err) {{
-                savedTop = NaN;
+            if (target === "stage4_anchor") {{
+                try {{
+                    const raw = parentWin.sessionStorage.getItem("cs_return_scroll");
+                    if (raw !== null) {{
+                        savedTop = parseFloat(raw);
+                        parentWin.sessionStorage.removeItem("cs_return_scroll");
+                    }}
+                }} catch (err) {{
+                    savedTop = NaN;
+                }}
             }}
 
             const desiredTop = () => {{
                 if (target === "stage4_anchor") {{
-                    // Prefer the exact scroll offset captured when the formula
-                    // page was opened so we land where the user left off.
                     if (!isNaN(savedTop)) return savedTop;
                     const anchor = doc.getElementById("stage4-formula-anchor")
                         || doc.getElementById("stage4-config-anchor");
@@ -3596,9 +3853,17 @@ def _trigger_scroll(target: str) -> None:
                 return 0;
             }};
 
+            const now = () => (parentWin.performance ? parentWin.performance.now() : Date.now());
+            const startedAt = now();
+            const shownAt = (parentWin.__csLoaderActive && typeof parentWin.__csLoaderShownAt === 'number')
+                ? parentWin.__csLoaderShownAt
+                : startedAt;
+            const minBeatMs = (target === "stage4_anchor") ? 400 : 360;
+            const minStable = (target === "stage4_anchor") ? 5 : 4;
+
             const applyScroll = () => {{
                 if (cancelled) return false;
-                if (target === "formula_top") {{
+                if (target !== "stage4_anchor") {{
                     getScrollers().forEach((el) => {{ el.scrollTop = 0; }});
                     parentWin.scrollTo(0, 0);
                     return true;
@@ -3607,10 +3872,11 @@ def _trigger_scroll(target: str) -> None:
                 if (isNaN(top)) return false;
                 const sc = getActiveScroller();
                 if (sc) {{
-                    if (Math.abs(sc.scrollTop - top) > 1) sc.scrollTop = top;
-                    // Only count as reached once the layout is tall enough for
-                    // the browser to actually accept the target offset.
-                    return Math.abs(sc.scrollTop - top) < 2;
+                    const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+                    const clampedTop = Math.min(top, maxScroll);
+                    const targetNow = (now() - startedAt > 500) ? clampedTop : top;
+                    if (Math.abs(sc.scrollTop - targetNow) > 1) sc.scrollTop = targetNow;
+                    return Math.abs(sc.scrollTop - targetNow) < 2;
                 }}
                 parentWin.scrollTo(0, top);
                 return true;
@@ -3624,10 +3890,6 @@ def _trigger_scroll(target: str) -> None:
                 }}
             }};
 
-            // Re-apply across frames until the freshly mounted layout settles,
-            // then reveal the page at exactly the saved position.
-            const now = () => (parentWin.performance ? parentWin.performance.now() : Date.now());
-            const startedAt = now();
             let lastTop = NaN;
             let stable = 0;
             const tick = () => {{
@@ -3641,7 +3903,7 @@ def _trigger_scroll(target: str) -> None:
                     stable = 0;
                 }}
                 lastTop = top;
-                if ((stable >= 5 && now() - startedAt > 400) || now() - startedAt > 2500) {{
+                if ((stable >= minStable && (now() - shownAt) >= minBeatMs) || (now() - startedAt) > 2500) {{
                     cancel();
                     return;
                 }}
@@ -3654,25 +3916,36 @@ def _trigger_scroll(target: str) -> None:
 
             applyScroll();
             raf(tick);
-            // Safety net: never keep the mask around for more than ~2.8s.
             timers.push(setTimeout(() => {{ cancel(); }}, 2800));
         }})();
         </script>
-        """,
-        height=0,
-    )
+        """
+    if container is not None:
+        with container:
+            components.html(html_code, height=0)
+    else:
+        components.html(html_code, height=0)
+
+
+def _open_formula_page(mod_key: str) -> None:
+    """Callback single-rerun untuk membuka halaman referensi rumus."""
+    st.session_state.formula_view_module = mod_key
+    st.session_state.default_tab = MAIN_TAB_LAB
+    st.session_state.scroll_target = "formula_top"
+    st.session_state.scroll_nonce += 1
+    st.session_state.transition_label = "Membuka referensi rumus..."
 
 
 def _return_from_formula_page() -> None:
-    """Return from the dedicated formula page back to the active Stage 4 module."""
-    # Transisi ditangani oleh mask di main(): cukup set state lalu rerun.
-    # Mask akan menutupi lompatan scroll sampai tombol Stage 4 tercapai.
+    """Callback single-rerun untuk kembali ke modul aktif di Tahap 4."""
+    # Transisi ditangani oleh loader + mask di main(): cukup set state.
+    # Mask & loader akan menutupi lompatan scroll sampai posisi Stage 4 tercapai.
     st.session_state.formula_view_module = None
-    st.session_state.default_tab = "Laboratorium Uji Statistik"
+    st.session_state.default_tab = MAIN_TAB_LAB
     st.session_state.tabs_version += 1
     st.session_state.scroll_target = "stage4_anchor"
     st.session_state.scroll_nonce += 1
-    st.rerun()
+    st.session_state.transition_label = "Kembali ke halaman sebelumnya..."
 
 
 def render_formula_page(mod: str) -> None:
@@ -3682,8 +3955,12 @@ def render_formula_page(mod: str) -> None:
     mod_keys = [key for key, _ in ANALYSIS_MODULES]
     mod_num = mod_keys.index(mod) + 1 if mod in mod_keys else 1
 
-    if st.button("← Kembali ke Halaman Sebelumnya", key="formula_back_top", type="primary"):
-        _return_from_formula_page()
+    st.button(
+        "← Kembali ke Halaman Sebelumnya",
+        key="formula_back_top",
+        type="primary",
+        on_click=_return_from_formula_page,
+    )
 
     st.markdown(
         f"""
@@ -3735,10 +4012,6 @@ def render_formula_page(mod: str) -> None:
                 unsafe_allow_html=True,
             )
 
-    if st.session_state.scroll_target == "formula_top":
-        st.session_state.scroll_target = None
-        _trigger_scroll("formula_top")
-
 
 def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> None:
     mod = st.session_state.active_module
@@ -3764,14 +4037,13 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
         '<div id="stage4-formula-anchor" style="height: 1px; width: 100%; scroll-margin-top: 112px;"></div>',
         unsafe_allow_html=True,
     )
-    if st.button("Lihat Detail Rumus & Alasan Penggunaan →", key=f"open_formulas_{mod}", type="primary"):
-        with _cardio_loader("Membuka referensi rumus...", min_seconds=0.32):
-            pass
-        st.session_state.formula_view_module = mod
-        st.session_state.default_tab = "Laboratorium Uji Statistik"
-        st.session_state.scroll_target = "formula_top"
-        st.session_state.scroll_nonce += 1
-        st.rerun()
+    st.button(
+        "Lihat Detail Rumus & Alasan Penggunaan →",
+        key=f"open_formulas_{mod}",
+        type="primary",
+        on_click=_open_formula_page,
+        args=(mod,),
+    )
     st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
 
     num_cols = col_meta["numeric"]
@@ -3805,20 +4077,21 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
 
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                        res = run_profile_and_risk(
-                            df,
-                            sel_num,
-                            method=sel_method,
-                            k_categories=int(sel_k),
-                            ideal_min=ideal_min_val,
-                            ideal_max=ideal_max_val,
-                        )
+                    res = run_profile_and_risk(
+                        df,
+                        sel_num,
+                        method=sel_method,
+                        k_categories=int(sel_k),
+                        ideal_min=ideal_min_val,
+                        ideal_max=ideal_max_val,
+                    )
                     res["col"] = sel_num
                     st.session_state.analysis_result = res
                     st.session_state.analysis_module_ran = mod
                 except Exception as exc:
                     st.error(str(exc))
+                finally:
+                    st.session_state.loader_done_nonce += 1
 
         elif mod == "asumsi":
             c1, c2 = st.columns(2)
@@ -3828,14 +4101,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             if st.button("Jalankan Analisis", type="primary"):
                 try:
                     grp = None if sel_grp == "(Tanpa Pengelompokan)" else sel_grp
-                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                        res = run_assumption_tests(df, sel_num, group_col=grp)
+                    res = run_assumption_tests(df, sel_num, group_col=grp)
                     res["col"] = sel_num
                     res["group_col"] = grp
                     st.session_state.analysis_result = res
                     st.session_state.analysis_module_ran = mod
                 except Exception as exc:
                     st.error(str(exc))
+                finally:
+                    st.session_state.loader_done_nonce += 1
 
         elif mod == "komparasi_2":
             if not two_cols:
@@ -3846,14 +4120,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             sel_grp = c2.selectbox("Variabel Kelompok (Tepat 2 Kategori)", two_cols, index=two_cols.index("Heart Attack Risk") if "Heart Attack Risk" in two_cols else 0)
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                        res = run_two_group_comparison(df, sel_num, sel_grp)
+                    res = run_two_group_comparison(df, sel_num, sel_grp)
                     res["col"] = sel_num
                     res["group_col"] = sel_grp
                     st.session_state.analysis_result = res
                     st.session_state.analysis_module_ran = mod
                 except Exception as exc:
                     st.error(str(exc))
+                finally:
+                    st.session_state.loader_done_nonce += 1
 
         elif mod == "komparasi_multi":
             if not multi_cols:
@@ -3864,14 +4139,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             sel_grp = c2.selectbox("Variabel Kelompok (>= 3 Kategori)", multi_cols, index=multi_cols.index("Diet") if "Diet" in multi_cols else 0)
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                        res = run_multi_group_comparison(df, sel_num, sel_grp)
+                    res = run_multi_group_comparison(df, sel_num, sel_grp)
                     res["col"] = sel_num
                     res["group_col"] = sel_grp
                     st.session_state.analysis_result = res
                     st.session_state.analysis_module_ran = mod
                 except Exception as exc:
                     st.error(str(exc))
+                finally:
+                    st.session_state.loader_done_nonce += 1
 
         elif mod == "asosiasi":
             if len(cat_cols) < 2:
@@ -3882,14 +4158,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
             sel_c = c2.selectbox("Variabel Target / Pasangan (Kolom)", cat_cols, index=cat_cols.index("Heart Attack Risk") if "Heart Attack Risk" in cat_cols else min(1, len(cat_cols) - 1))
             if st.button("Jalankan Analisis", type="primary"):
                 try:
-                    with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                        res = run_chi_square_association(df, sel_r, sel_c)
+                    res = run_chi_square_association(df, sel_r, sel_c)
                     res["row_col"] = sel_r
                     res["col_col"] = sel_c
                     st.session_state.analysis_result = res
                     st.session_state.analysis_module_ran = mod
                 except Exception as exc:
                     st.error(str(exc))
+                finally:
+                    st.session_state.loader_done_nonce += 1
 
         elif mod == "korelasi_regresi":
             sub_mode = st.radio("Jenis Analisis", ["Korelasi (Pearson / Spearman)", "Regresi Linear Berganda"], horizontal=True)
@@ -3902,14 +4179,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
                 corr_method = c2.selectbox("Metode Korelasi", ["Pearson", "Spearman", "Kendall"])
                 if st.button("Jalankan Analisis", type="primary"):
                     try:
-                        with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                            res = run_correlation(df, sel_cols, method=corr_method)
+                        res = run_correlation(df, sel_cols, method=corr_method)
                         res["sub_mode"] = "korelasi"
                         res["method"] = corr_method
                         st.session_state.analysis_result = res
                         st.session_state.analysis_module_ran = mod
                     except Exception as exc:
                         st.error(str(exc))
+                    finally:
+                        st.session_state.loader_done_nonce += 1
             else:
                 c1, c2 = st.columns([1, 2.2])
                 target_opts = num_cols + [c for c in two_cols if c not in num_cols]
@@ -3921,14 +4199,15 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
                 sel_preds = c2.multiselect("Variabel Prediktor (X)", pred_opts, default=default_preds)
                 if st.button("Jalankan Analisis", type="primary"):
                     try:
-                        with _cardio_loader("Menjalankan analisis statistik...", min_seconds=0.30):
-                            res = run_multiple_regression(df, sel_target, sel_preds)
+                        res = run_multiple_regression(df, sel_target, sel_preds)
                         res["sub_mode"] = "regresi"
                         res["target"] = sel_target
                         st.session_state.analysis_result = res
                         st.session_state.analysis_module_ran = mod
                     except Exception as exc:
                         st.error(str(exc))
+                    finally:
+                        st.session_state.loader_done_nonce += 1
 
     # Stage 5: Render results if available for active module
     res = st.session_state.analysis_result
@@ -4456,6 +4735,22 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     )
 
 
+def _reset_dataset() -> None:
+    """Callback single-rerun untuk kembali ke halaman unggah dataset."""
+    st.session_state.df = None
+    st.session_state.dataset_name = None
+    st.session_state.bp_parsed = False
+    st.session_state.active_module = None
+    st.session_state.analysis_result = None
+    st.session_state.analysis_module_ran = None
+    st.session_state.table_page = 1
+    st.session_state.formula_view_module = None
+    st.session_state.default_tab = MAIN_TAB_DASHBOARD
+    st.session_state.scroll_target = "upload_top"
+    st.session_state.scroll_nonce += 1
+    st.session_state.transition_label = "Kembali ke halaman unggah..."
+
+
 def render_dataset_bar(df: pd.DataFrame) -> None:
     """Compact toolbar shown after a dataset is loaded, keeping upload accessible."""
     name = st.session_state.dataset_name or "Dataset pasien"
@@ -4482,72 +4777,78 @@ def render_dataset_bar(df: pd.DataFrame) -> None:
             unsafe_allow_html=True,
         )
     with action_col:
-        if st.button("Ganti Dataset", key="change_dataset_btn", use_container_width=True):
-            with _cardio_loader("Kembali ke halaman unggah...", min_seconds=0.28):
-                pass
-            st.session_state.df = None
-            st.session_state.dataset_name = None
-            st.session_state.bp_parsed = False
-            st.session_state.active_module = None
-            st.session_state.analysis_result = None
-            st.session_state.analysis_module_ran = None
-            st.session_state.table_page = 1
-            st.session_state.formula_view_module = None
-            st.session_state.default_tab = MAIN_TAB_DASHBOARD
-            st.session_state.scroll_target = None
-            st.rerun()
+        st.button(
+            "Ganti Dataset",
+            key="change_dataset_btn",
+            use_container_width=True,
+            on_click=_reset_dataset,
+        )
 
 
 def main() -> None:
     init_session_state()
-    # Saat kembali dari halaman referensi rumus, tampilkan mask penuh lebih
-    # dulu agar lompatan scroll (atas → tombol) tidak terlihat.
-    if st.session_state.get("scroll_target") == "stage4_anchor":
-        _render_scroll_mask()
-    # Placeholder agar badge dapat di-refresh setelah hasil analisis dibuat
-    # pada run yang sama (tanpa perlu rerun tambahan).
+    # Keep header_slot, mask_slot, and bridge_slot at permanent fixed
+    # indices [0], [1], and [2] so Streamlit/React never shift or hide the
+    # header or remount st.tabs across reruns.
     header_slot = st.empty()
+    mask_slot = st.empty()
+    bridge_slot = st.empty()
+
+    scroll_target = st.session_state.get("scroll_target")
+    if scroll_target in ("formula_top", "stage4_anchor", "upload_top", "dashboard_top"):
+        _render_scroll_mask(
+            mask_slot,
+            message=st.session_state.get("transition_label") or "Memuat halaman...",
+        )
+
+    initial_stage = _current_stage()
     render_header(header_slot)
 
     df = st.session_state.df
     if df is None:
+        view_mode = "upload"
+    elif st.session_state.formula_view_module:
+        view_mode = "formula"
+    else:
+        view_mode = "main"
+
+    _install_transition_bridge(bridge_slot, view_mode=view_mode)
+
+    if view_mode == "upload":
         render_stage_1_upload()
-        render_footer()
-        return
-
-    if st.session_state.formula_view_module:
+    elif view_mode == "formula":
         render_formula_page(st.session_state.formula_view_module)
-        return
+    else:
+        render_dataset_bar(df)
+        tab_dash, tab_lab = st.tabs(
+            [MAIN_TAB_DASHBOARD, MAIN_TAB_LAB],
+            default=st.session_state.default_tab,
+            key=f"main_tabs_{st.session_state.tabs_version}",
+            on_change="rerun",
+        )
+        with tab_dash:
+            st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+            render_dashboard(df)
+        with tab_lab:
+            render_stage_2_preview(df)
+            render_stage_3_navbar()
+            col_meta = classify_columns(df)
+            render_stage_4_and_5(df, col_meta)
 
-    render_dataset_bar(df)
-    # Pasang listener untuk mengingat posisi scroll saat tombol rumus diklik.
-    _install_scroll_saver()
-
-    tab_dash, tab_lab = st.tabs(
-        [MAIN_TAB_DASHBOARD, MAIN_TAB_LAB],
-        default=st.session_state.default_tab,
-        key=f"main_tabs_{st.session_state.tabs_version}",
-        on_change="rerun",
-    )
-    with tab_dash:
-        st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
-        render_dashboard(df)
-    with tab_lab:
-        render_stage_2_preview(df)
-        render_stage_3_navbar()
-        col_meta = classify_columns(df)
-        render_stage_4_and_5(df, col_meta)
-
-    # Kembali ke Stage 4 setelah menutup halaman referensi rumus: lakukan di
-    # level halaman (bukan di dalam tab) agar selalu tereksekusi dan mask
-    # scroll dapat dilepas tepat setelah posisi tombol tercapai.
-    if st.session_state.get("scroll_target") == "stage4_anchor":
+    scroll_slot = st.empty()
+    if scroll_target in ("formula_top", "stage4_anchor", "upload_top", "dashboard_top"):
         st.session_state.scroll_target = None
-        _trigger_scroll("stage4_anchor")
+        st.session_state.transition_label = None
+        st.session_state.loader_dismissed_nonce = st.session_state.loader_done_nonce
+        _trigger_scroll(scroll_target, container=scroll_slot)
+    elif st.session_state.loader_done_nonce != st.session_state.loader_dismissed_nonce:
+        st.session_state.loader_dismissed_nonce = st.session_state.loader_done_nonce
+        _dismiss_instant_loader(container=scroll_slot)
 
-    # State dapat berubah selama render (mis. hasil analisis baru dibuat),
-    # jadi badge diperbarui di akhir run.
-    render_header(header_slot)
+    # Update header only when a widget rendered mid-script (e.g. Jalankan
+    # Analisis) changed the active stage, avoiding redundant double-renders.
+    if _current_stage() != initial_stage:
+        render_header(header_slot)
     render_footer()
 
 
