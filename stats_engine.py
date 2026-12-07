@@ -1,15 +1,54 @@
 """Statistical computation engine and Indonesian clinical narrative generator for CardioStat Lab.
 
 Aligned with the statistical specifications and output structure of Research & Statistics Lab (app.R).
+
+=============================================================================
+DAFTAR LOKASI RUMUS STATISTIK (PENCOCOKAN DENGAN TAHAP 4 DI app.py)
+=============================================================================
+MODUL 1 — Statistik Deskriptif & Kategorisasi Risiko Klinis (PAN / PAK)
+  [RUMUS 1.1]  Rata-Rata (Mean) & Simpangan Baku Sampel (SD) -> run_profile_and_risk()
+  [RUMUS 1.2]  Standard Error (SE) & 95% Confidence Interval   -> run_profile_and_risk()
+  [RUMUS 1.3a] Coefficient of Variation (CV%)                  -> run_profile_and_risk()
+  [RUMUS 1.3b] Aturan Sturges (jumlah kelas interval k)        -> _build_frequency_table()
+  [RUMUS 1.4]  Kategorisasi PAN Empiris & PAK Ideal (Mi, SDi)  -> _pan_scheme(), run_profile_and_risk()
+  [RUMUS 1.4a] PAK Acuan Klinis Medis (AHA/WHO/NCEP)           -> CLINICAL_CUTOFFS
+
+MODUL 2 — Uji Asumsi (Normalitas & Homogenitas)
+  [RUMUS 2.1]  Uji Normalitas Shapiro-Wilk (W)                 -> run_assumption_tests()
+  [RUMUS 2.2]  Uji Homogenitas Levene berbasis Median          -> run_assumption_tests()
+
+MODUL 3 — Komparasi 2 Kelompok Independen
+  [RUMUS 3.1]  Independent t-test (Student vs Welch)           -> run_two_group_comparison()
+  [RUMUS 3.2]  Uji Mann-Whitney U (Nonparametrik)              -> run_two_group_comparison()
+  [RUMUS 3.3]  Effect Size: Cohen's d & Rank-Biserial r        -> run_two_group_comparison()
+
+MODUL 4 — Komparasi >2 Kelompok Independen
+  [RUMUS 4.1]  One-Way ANOVA (F) & Eta-Squared (eta^2)         -> run_multi_group_comparison()
+  [RUMUS 4.2]  Kruskal-Wallis (H) & Epsilon-Squared (eps^2)    -> run_multi_group_comparison()
+  [RUMUS 4.3]  Uji Lanjut Post-Hoc Tukey HSD                   -> run_multi_group_comparison()
+
+MODUL 5 — Uji Asosiasi Faktor Risiko Kategorik
+  [RUMUS 5.1]  Uji Chi-Square Independensi (chi^2, E_ij, df)   -> run_chi_square_association()
+  [RUMUS 5.2]  Cramer's V (Kekuatan Asosiasi Kategorik)        -> run_chi_square_association()
+
+MODUL 6 — Korelasi & Regresi Linear Berganda
+  [RUMUS 6.1]  Korelasi Pearson (r), Spearman (rho), Kendall   -> run_correlation()
+  [RUMUS 6.2]  Regresi Linear Berganda (OLS), R^2, Adj. R^2    -> run_multiple_regression()
+  [RUMUS 6.3]  Uji Simultan (F), Std. Beta (beta*), RMSE, VIF  -> run_multiple_regression()
+=============================================================================
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 import io
+import math
 from typing import Any
 
 import numpy as np
 import openpyxl  # noqa: F401 - ensures Excel engine availability
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 import pandas as pd
 from scipy import stats
 import statsmodels.api as sm
@@ -17,6 +56,7 @@ from statsmodels.stats.multicomp import pairwise_tukeyhsd
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 
 
+# [RUMUS 1.4a] PAK Acuan Klinis Medis (AHA / WHO / NCEP)
 CLINICAL_CUTOFFS: dict[str, dict[str, Any]] = {
     "Cholesterol": {
         "bins": [-np.inf, 200, 239, np.inf],
@@ -148,7 +188,8 @@ def _build_frequency_table(series: pd.Series) -> pd.DataFrame:
     """Build non-overlapping frequency distribution table matching make_freq_table in app.R."""
     vals = series.values
     n = len(vals)
-    k = max(1, int(np.ceil(np.log2(n) + 1)))  # Sturges' rule
+    # [RUMUS 1.3b] Aturan Sturges: k = ceil(log2(n) + 1)
+    k = max(1, int(np.ceil(np.log2(n) + 1)))
     counts, edges = np.histogram(vals, bins=k)
     labels = [
         f"{edges[i]:.2f} - <{edges[i + 1]:.2f}" if i < len(counts) - 1 else f"{edges[i]:.2f} - {edges[i + 1]:.2f}"
@@ -167,6 +208,7 @@ def _build_frequency_table(series: pd.Series) -> pd.DataFrame:
     return freq_df
 
 
+# [RUMUS 1.4b] Skema Batas Kategori PAN (Empiris) & PAK (Skor Ideal)
 def _pan_scheme(k: int, center: float, spread: float) -> tuple[list[float], list[str], list[str]]:
     """Generate 2/3/4/5-tier categorization scheme matching category_scheme() in app.R."""
     if k == 2:
@@ -210,6 +252,9 @@ def _pan_scheme(k: int, center: float, spread: float) -> tuple[list[float], list
     return cuts, labels, criteria
 
 
+# =============================================================================
+# MODUL 1 — STATISTIK DESKRIPTIF & KATEGORISASI RISIKO KLINIS (PAN / PAK)
+# =============================================================================
 def run_profile_and_risk(
     df: pd.DataFrame,
     column: str,
@@ -225,6 +270,7 @@ def run_profile_and_risk(
     if series.empty:
         raise ValueError(f"Kolom '{column}' tidak memiliki data numerik yang valid.")
 
+    # [RUMUS 1.1] Rata-Rata (Mean) & Simpangan Baku Sampel (SD, pembagi n - 1 / ddof=1)
     n_valid = len(series)
     mean_val = float(series.mean())
     median_val = float(series.median())
@@ -240,10 +286,14 @@ def run_profile_and_risk(
     p90 = float(series.quantile(0.90))
     iqr_val = q3 - q1
     range_val = max_val - min_val
+
+    # [RUMUS 1.2] Standard Error (SE = s / sqrt(n)) & 95% Confidence Interval (distribusi-t)
     se_val = sd_val / np.sqrt(n_valid) if n_valid > 1 else np.nan
     t_crit = float(stats.t.ppf(0.975, df=n_valid - 1)) if n_valid > 1 else np.nan
     ci_low = mean_val - t_crit * se_val if n_valid > 1 else np.nan
     ci_high = mean_val + t_crit * se_val if n_valid > 1 else np.nan
+
+    # [RUMUS 1.3a] Coefficient of Variation: CV(%) = (s / x_bar) * 100%
     cv_pct = (sd_val / mean_val * 100) if abs(mean_val) > 1e-12 else np.nan
     skew_val = float(stats.skew(series, bias=False))
     kurt_val = float(stats.kurtosis(series, fisher=True, bias=False))
@@ -272,6 +322,7 @@ def run_profile_and_risk(
 
     freq_df = _build_frequency_table(series)
 
+    # [RUMUS 1.4] Kategorisasi Risiko: PAK Skor Ideal (Mi, SDi), PAK Acuan Klinis & PAN Empiris
     used_method = method
     cutoff_note = ""
     if "Skor Ideal Teoretis" in method:
@@ -371,6 +422,9 @@ def run_profile_and_risk(
     }
 
 
+# =============================================================================
+# MODUL 2 — UJI ASUMSI (NORMALITAS SHAPIRO-WILK & HOMOGENITAS LEVENE)
+# =============================================================================
 def run_assumption_tests(
     df: pd.DataFrame,
     numeric_col: str,
@@ -385,6 +439,7 @@ def run_assumption_tests(
     if len(clean_df) < 3:
         raise ValueError("Minimal diperlukan 3 observasi valid untuk uji normalitas.")
 
+    # [RUMUS 2.1] Uji Normalitas Shapiro-Wilk (W) — otomatis maks. 5.000 sampel acak
     total_n = len(clean_df)
     sampled = total_n > 5000
     sw_sample = clean_df[numeric_col].sample(n=5000, random_state=42) if sampled else clean_df[numeric_col]
@@ -413,6 +468,7 @@ def run_assumption_tests(
         groups = [g[numeric_col].values for _, g in clean_df.groupby(group_col) if len(g) >= 2]
         if len(groups) < 2:
             raise ValueError(f"Variabel kelompok '{group_col}' harus memiliki minimal 2 kategori dengan >= 2 data.")
+        # [RUMUS 2.2] Uji Homogenitas Varians Levene berbasis Median (Brown-Forsythe)
         lev_stat, lev_p = stats.levene(*groups, center="median")
         levene_p = float(lev_p)
         is_homogenous = lev_p >= 0.05
@@ -474,6 +530,9 @@ def _interpret_cohens_d(d: float) -> str:
     return "besar"
 
 
+# =============================================================================
+# MODUL 3 — KOMPARASI 2 KELOMPOK INDEPENDEN (T-TEST & MANN-WHITNEY U)
+# =============================================================================
 def run_two_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: str) -> dict[str, Any]:
     """Run Independent t-test (df, 95% CI, Cohen's d) and Mann-Whitney U (U, p, Rank-Biserial r)."""
     clean_df = df[[numeric_col, group_col]].dropna().copy()
@@ -495,6 +554,7 @@ def run_two_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: str)
     if len(g1) < 2 or len(g2) < 2:
         raise ValueError("Masing-masing kelompok harus memiliki minimal 2 observasi.")
 
+    # [RUMUS 3.1] Independent t-test (Student jika varians homogen, Welch jika tidak homogen)
     _, lev_p = stats.levene(g1, g2, center="median")
     equal_var = lev_p >= 0.05
 
@@ -504,8 +564,11 @@ def run_two_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: str)
     ci = res_t.confidence_interval(confidence_level=0.95)
     ci_low, ci_high = float(ci.low), float(ci.high)
 
+    # [RUMUS 3.2] Uji Mann-Whitney U (Nonparametrik): U1 = R1 - n1*(n1 + 1)/2
     u_stat, u_p = stats.mannwhitneyu(g1, g2, alternative="two-sided")
     n1, n2 = len(g1), len(g2)
+
+    # [RUMUS 3.3] Effect Size: Cohen's d (pooled SD) & Rank-Biserial Correlation (r_rb = 1 - 2*U1/(n1*n2))
     rank_biserial = 1.0 - (2.0 * float(u_stat)) / (n1 * n2)
 
     s1, s2 = float(np.std(g1, ddof=1)), float(np.std(g2, ddof=1))
@@ -574,6 +637,9 @@ def run_two_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: str)
     }
 
 
+# =============================================================================
+# MODUL 4 — KOMPARASI >2 KELOMPOK INDEPENDEN (ANOVA, KRUSKAL-WALLIS & TUKEY HSD)
+# =============================================================================
 def run_multi_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: str) -> dict[str, Any]:
     """Run One-Way ANOVA (df1, df2, Eta2), Kruskal-Wallis (Epsilon2), and Tukey HSD."""
     clean_df = df[[numeric_col, group_col]].dropna().copy()
@@ -593,8 +659,11 @@ def run_multi_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: st
     if any(len(arr) < 2 for arr in grouped_arrays):
         raise ValueError("Setiap kategori kelompok harus memiliki minimal 2 observasi.")
 
+    # [RUMUS 4.1] One-Way ANOVA (F = MS_between / MS_within) & Eta-Squared (eta^2 = SS_between / SS_total)
     n_total = len(clean_df)
     f_stat, f_p = stats.f_oneway(*grouped_arrays)
+
+    # [RUMUS 4.2] Kruskal-Wallis (H) & Epsilon-Squared (epsilon^2 = max(0, (H - k + 1)/(N - k)))
     h_stat, h_p = stats.kruskal(*grouped_arrays)
 
     df1 = k - 1
@@ -642,6 +711,7 @@ def run_multi_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: st
         ]
     )
 
+    # [RUMUS 4.3] Uji Lanjut Post-Hoc Tukey HSD (alpha = 0.05)
     tukey = pairwise_tukeyhsd(endog=clean_df[numeric_col], groups=clean_df[group_col], alpha=0.05)
     tukey_data = tukey._results_table.data
     tukey_df = pd.DataFrame(tukey_data[1:], columns=tukey_data[0])
@@ -670,6 +740,9 @@ def run_multi_group_comparison(df: pd.DataFrame, numeric_col: str, group_col: st
     }
 
 
+# =============================================================================
+# MODUL 5 — UJI ASOSIASI FAKTOR RISIKO KATEGORIK (CHI-SQUARE & CRAMER'S V)
+# =============================================================================
 def run_chi_square_association(df: pd.DataFrame, row_col: str, col_col: str) -> dict[str, Any]:
     """Run Chi-Square test of independence, Minimum Expected, and Cramer's V."""
     if row_col == col_col:
@@ -683,7 +756,10 @@ def run_chi_square_association(df: pd.DataFrame, row_col: str, col_col: str) -> 
     if ct.shape[0] < 2 or ct.shape[1] < 2:
         raise ValueError("Masing-masing variabel kategorik harus memiliki minimal 2 kategori.")
 
+    # [RUMUS 5.1] Uji Chi-Square Independensi (chi^2, E_ij, df) — otomatis Yates correction pada tabel 2x2
     chi2_stat, p_val, dof, expected = stats.chi2_contingency(ct)
+
+    # [RUMUS 5.2] Cramer's V: V = sqrt(chi^2 / (N * min(r - 1, c - 1)))
     n_total = int(ct.values.sum())
     min_dim = min(ct.shape[0] - 1, ct.shape[1] - 1)
     cramers_v = float(np.sqrt(chi2_stat / (n_total * min_dim))) if (n_total * min_dim) > 0 else 0.0
@@ -724,6 +800,9 @@ def run_chi_square_association(df: pd.DataFrame, row_col: str, col_col: str) -> 
     }
 
 
+# =============================================================================
+# MODUL 6A — KORELASI (PEARSON, SPEARMAN, KENDALL)
+# =============================================================================
 def run_correlation(df: pd.DataFrame, columns: list[str], method: str = "Pearson") -> dict[str, Any]:
     """Compute Pearson, Spearman, or Kendall correlation matrix and pairwise p-values."""
     if len(columns) < 2:
@@ -733,6 +812,7 @@ def run_correlation(df: pd.DataFrame, columns: list[str], method: str = "Pearson
     if len(num_df) < 3:
         raise ValueError("Minimal diperlukan 3 baris data lengkap untuk menghitung korelasi.")
 
+    # [RUMUS 6.1] Korelasi Pearson (r), Spearman (rho), & Kendall (tau-b)
     m_low = method.lower()
     corr_matrix = num_df.corr(method=m_low)
     coef_label = "r" if m_low == "pearson" else ("rho" if m_low == "spearman" else "tau")
@@ -783,6 +863,9 @@ def run_correlation(df: pd.DataFrame, columns: list[str], method: str = "Pearson
     }
 
 
+# =============================================================================
+# MODUL 6B — REGRESI LINEAR BERGANDA (OLS), STD. BETA, RMSE & VIF
+# =============================================================================
 def run_multiple_regression(df: pd.DataFrame, target_col: str, predictor_cols: list[str]) -> dict[str, Any]:
     """Run OLS multiple linear regression with Std_Beta, RMSE, Residual_SD, residual stats, and VIF."""
     predictors = [c for c in predictor_cols if c != target_col]
@@ -793,15 +876,17 @@ def run_multiple_regression(df: pd.DataFrame, target_col: str, predictor_cols: l
     if len(reg_df) <= len(predictors) + 2:
         raise ValueError("Jumlah observasi tidak mencukupi untuk pemodelan regresi.")
 
+    # [RUMUS 6.2] Model Regresi Linear Berganda (OLS) & R^2 / Adjusted R^2
     y = reg_df[target_col]
     X = sm.add_constant(reg_df[predictors], has_constant="add")
     model = sm.OLS(y, X).fit()
 
-    # Standardized Beta (matching zmod in app.R)
+    # [RUMUS 6.3] Standardized Beta (beta_j* = beta_j * s_Xj / s_Y, dihitung via z-score OLS)
     z_df = (reg_df - reg_df.mean()) / reg_df.std(ddof=1)
     z_X = sm.add_constant(z_df[predictors], has_constant="add")
     z_model = sm.OLS(z_df[target_col], z_X).fit()
 
+    # [RUMUS 6.3] VIF_j = 1 / (1 - R_j^2) untuk mendeteksi multikolinearitas antar prediktor
     conf = model.conf_int()
     vifs = []
     if len(predictors) >= 2:
@@ -830,6 +915,7 @@ def run_multiple_regression(df: pd.DataFrame, target_col: str, predictor_cols: l
         )
     coef_df = pd.DataFrame(coef_rows)
 
+    # [RUMUS 6.3] Uji Simultan F & RMSE = sqrt((1/n) * sum(e_i^2))
     rmse_val = float(np.sqrt(np.mean(model.resid**2)))
     resid_sd = float(model.resid.std(ddof=1))
 
@@ -883,12 +969,433 @@ def run_multiple_regression(df: pd.DataFrame, target_col: str, predictor_cols: l
     }
 
 
-def export_results_to_excel(sheets: dict[str, pd.DataFrame]) -> bytes:
-    """Export multiple result DataFrames into an in-memory multi-sheet .xlsx workbook."""
+def _excel_cell_value(val: Any) -> Any:
+    """Convert numpy/pandas scalars safely to native Python types for openpyxl."""
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    if pd.isna(val):
+        return ""
+    if isinstance(val, (np.integer,)):
+        return int(val)
+    if isinstance(val, (np.floating,)):
+        f_val = float(val)
+        return "" if math.isnan(f_val) else f_val
+    if isinstance(val, (np.bool_, bool)):
+        return bool(val)
+    return val
+
+
+def _semantic_style(text: str) -> tuple[str, str] | None:
+    """Return (fill_hex, font_hex) for clinical status / significance cells."""
+    t = text.strip().lower()
+    if not t:
+        return None
+    if t in {"signifikan", "normal (p >= 0.05)", "homogen (p >= 0.05)"} or "rendah / normal" in t or t == "rendah":
+        return ("E8F5E9", "1B5E20")
+    if "sedang" in t or "borderline" in t or "pra-hipertensi" in t or "overweight" in t:
+        return ("FEF9C3", "854D0E")
+    if (
+        "tidak signifikan" in t
+        or "tidak normal" in t
+        or "tidak homogen" in t
+        or "tinggi" in t
+        or "hipertensi" in t
+        or "obesitas" in t
+    ):
+        return ("FDECEA", "991B1B")
+    return None
+
+
+def _corr_heatmap_fill(val: float) -> str | None:
+    """Subtle diverging fill for correlation matrix numeric cells."""
+    if not np.isfinite(val):
+        return None
+    clamped = max(-1.0, min(1.0, float(val)))
+    if abs(clamped) < 0.05:
+        return "FFFFFF"
+    intensity = abs(clamped)
+    if clamped > 0:
+        # Soft red tint (#FFFFFF -> #F8C4C4)
+        g_b = int(255 - intensity * 59)
+        return f"FF{g_b:02X}{g_b:02X}"
+    # Soft blue tint (#FFFFFF -> #C7DCF7)
+    r = int(255 - intensity * 56)
+    g = int(255 - intensity * 35)
+    return f"{r:02X}{g:02X}F7"
+
+
+def _apply_sheet_chrome(
+    ws: Any,
+    *,
+    sheet_title: str,
+    module_title: str,
+    dataset_name: str,
+    timestamp_str: str,
+    span_cols: int,
+    tab_color: str,
+) -> None:
+    """Apply branded CardioStat banner, yellow subheader, metadata strip & print setup."""
+    ws.views.sheetView[0].showGridLines = False
+    ws.sheet_properties.tabColor = tab_color
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    end_col = get_column_letter(max(4, span_cols))
+    ink_fill = PatternFill("solid", fgColor="111111")
+    yellow_fill = PatternFill("solid", fgColor="FFD928")
+    cream_fill = PatternFill("solid", fgColor="F8F8EE")
+    thin_ink = Side(style="thin", color="111111")
+    med_ink = Side(style="medium", color="111111")
+
+    ws.merge_cells(f"A1:{end_col}1")
+    c1 = ws["A1"]
+    c1.value = "CARDIOSTAT LAB — LAPORAN HASIL ANALISIS STATISTIKA"
+    c1.font = Font(name="Calibri", size=13, bold=True, color="FFD928")
+    c1.fill = ink_fill
+    c1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 30
+
+    ws.merge_cells(f"A2:{end_col}2")
+    c2 = ws["A2"]
+    sub_label = f"{sheet_title}  |  {module_title}" if module_title else sheet_title
+    c2.value = sub_label
+    c2.font = Font(name="Calibri", size=10.5, bold=True, color="111111")
+    c2.fill = yellow_fill
+    c2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[2].height = 22
+
+    ws.merge_cells(f"A3:{end_col}3")
+    c3 = ws["A3"]
+    ds_text = dataset_name or "Dataset Klinis Aktif"
+    c3.value = f"Dataset: {ds_text}   |   Diekspor: {timestamp_str}"
+    c3.font = Font(name="Calibri", size=9.5, italic=True, color="55554E")
+    c3.fill = cream_fill
+    c3.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[3].height = 19
+
+    for col_idx in range(1, max(4, span_cols) + 1):
+        ws.cell(row=1, column=col_idx).fill = ink_fill
+        ws.cell(row=2, column=col_idx).fill = yellow_fill
+        ws.cell(row=2, column=col_idx).border = Border(top=thin_ink, bottom=med_ink)
+        ws.cell(row=3, column=col_idx).fill = cream_fill
+        ws.cell(row=3, column=col_idx).border = Border(bottom=thin_ink)
+
+    ws.row_dimensions[4].height = 8
+
+
+def _style_narrative_sheet(
+    ws: Any,
+    *,
+    sheet_df: pd.DataFrame,
+    other_sheets: list[tuple[str, pd.DataFrame]],
+    module_title: str,
+    dataset_name: str,
+    timestamp_str: str,
+) -> None:
+    """Create a polished executive summary sheet for Narasi_Klinis."""
+    _apply_sheet_chrome(
+        ws,
+        sheet_title="Ringkasan Eksekutif & Interpretasi Klinis",
+        module_title=module_title,
+        dataset_name=dataset_name,
+        timestamp_str=timestamp_str,
+        span_cols=5,
+        tab_color="FFD928",
+    )
+
+    thin_grid = Side(style="thin", color="D6D3C4")
+    med_ink = Side(style="medium", color="111111")
+    header_fill = PatternFill("solid", fgColor="1F2937")
+    cream_fill = PatternFill("solid", fgColor="FFFDF4")
+    label_fill = PatternFill("solid", fgColor="F2F1E4")
+    yellow_fill = PatternFill("solid", fgColor="FFD928")
+    zebra_fill = PatternFill("solid", fgColor="FFFFFF")
+
+    mod_code = str(sheet_df["Modul"].iloc[0]) if "Modul" in sheet_df.columns and not sheet_df.empty else "-"
+    narrative_text = (
+        str(sheet_df["Interpretasi Klinis"].iloc[0])
+        if "Interpretasi Klinis" in sheet_df.columns and not sheet_df.empty
+        else ""
+    )
+
+    meta_rows = [
+        ("Modul Analisis", module_title or mod_code),
+        ("Dataset Aktif", dataset_name or "Dataset Klinis Aktif"),
+        ("Waktu Ekspor", timestamp_str),
+        ("Jumlah Lembar Tabel", f"{len(other_sheets)} lembar hasil statistik"),
+    ]
+
+    row_cursor = 5
+    for idx, (k, v) in enumerate(meta_rows):
+        ws.cell(row=row_cursor, column=1, value=k)
+        ws.merge_cells(start_row=row_cursor, start_column=2, end_row=row_cursor, end_column=5)
+        ws.cell(row=row_cursor, column=2, value=v)
+        c_key = ws.cell(row=row_cursor, column=1)
+        c_key.font = Font(name="Calibri", size=10, bold=True, color="111111")
+        c_key.fill = label_fill
+        c_key.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        for col_i in range(1, 6):
+            cell = ws.cell(row=row_cursor, column=col_i)
+            if col_i > 1:
+                cell.font = Font(name="Calibri", size=10, color="111111")
+                cell.fill = zebra_fill if idx % 2 == 0 else cream_fill
+                cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+            cell.border = Border(
+                left=med_ink if col_i == 1 else thin_grid,
+                right=med_ink if col_i == 5 else thin_grid,
+                top=med_ink if idx == 0 else thin_grid,
+                bottom=med_ink if idx == len(meta_rows) - 1 else thin_grid,
+            )
+        ws.row_dimensions[row_cursor].height = 21
+        row_cursor += 1
+
+    ws.row_dimensions[row_cursor].height = 10
+    row_cursor += 1
+
+    # Section title bar for clinical interpretation
+    ws.merge_cells(start_row=row_cursor, start_column=1, end_row=row_cursor, end_column=5)
+    sec_cell = ws.cell(row=row_cursor, column=1, value="INTERPRETASI KLINIS OTOMATIS")
+    sec_cell.font = Font(name="Calibri", size=10.5, bold=True, color="111111")
+    sec_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    for col_i in range(1, 6):
+        c = ws.cell(row=row_cursor, column=col_i)
+        c.fill = yellow_fill
+        c.border = Border(
+            left=med_ink if col_i == 1 else None,
+            right=med_ink if col_i == 5 else None,
+            top=med_ink,
+            bottom=med_ink,
+        )
+    ws.row_dimensions[row_cursor].height = 23
+    row_cursor += 1
+
+    # Narrative card
+    ws.merge_cells(start_row=row_cursor, start_column=1, end_row=row_cursor, end_column=5)
+    nar_cell = ws.cell(row=row_cursor, column=1, value=narrative_text)
+    nar_cell.font = Font(name="Calibri", size=10.5, color="111111")
+    nar_cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True, indent=1)
+    for col_i in range(1, 6):
+        c = ws.cell(row=row_cursor, column=col_i)
+        c.fill = cream_fill
+        c.border = Border(
+            left=med_ink if col_i == 1 else None,
+            right=med_ink if col_i == 5 else None,
+            top=med_ink,
+            bottom=med_ink,
+        )
+    est_lines = max(3, math.ceil(len(narrative_text) / 92))
+    ws.row_dimensions[row_cursor].height = max(54, est_lines * 16 + 14)
+    row_cursor += 1
+
+    if other_sheets:
+        ws.row_dimensions[row_cursor].height = 12
+        row_cursor += 1
+
+        headers = ["No", "Nama Lembar (Sheet)", "Jumlah Baris", "Jumlah Kolom", "Keterangan"]
+        for col_i, h_text in enumerate(headers, start=1):
+            c = ws.cell(row=row_cursor, column=col_i, value=h_text)
+            c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+            c.fill = header_fill
+            c.alignment = Alignment(horizontal="center" if col_i in {1, 3, 4} else "left", vertical="center", indent=1 if col_i not in {1, 3, 4} else 0)
+            c.border = Border(
+                left=med_ink if col_i == 1 else thin_grid,
+                right=med_ink if col_i == 5 else thin_grid,
+                top=med_ink,
+                bottom=Side(style="medium", color="FFD928"),
+            )
+        ws.row_dimensions[row_cursor].height = 24
+        row_cursor += 1
+
+        for idx, (s_name, s_df) in enumerate(other_sheets, start=1):
+            is_last = idx == len(other_sheets)
+            row_fill = zebra_fill if idx % 2 == 1 else cream_fill
+            vals = [idx, s_name, int(len(s_df)), int(len(s_df.columns)), "Tabel hasil uji statistik terformat"]
+            for col_i, val in enumerate(vals, start=1):
+                c = ws.cell(row=row_cursor, column=col_i, value=val)
+                c.font = Font(name="Calibri", size=10, color="111111")
+                c.fill = row_fill
+                if col_i in {1, 3, 4}:
+                    c.alignment = Alignment(horizontal="center", vertical="center")
+                    c.number_format = "#,##0"
+                else:
+                    c.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+                c.border = Border(
+                    left=med_ink if col_i == 1 else thin_grid,
+                    right=med_ink if col_i == 5 else thin_grid,
+                    top=thin_grid,
+                    bottom=med_ink if is_last else thin_grid,
+                )
+            ws.row_dimensions[row_cursor].height = 20
+            row_cursor += 1
+
+    widths = {1: 24, 2: 28, 3: 16, 4: 16, 5: 34}
+    for col_i, w in widths.items():
+        ws.column_dimensions[get_column_letter(col_i)].width = w
+
+
+def _style_data_sheet(
+    ws: Any,
+    *,
+    sheet_name: str,
+    sheet_df: pd.DataFrame,
+    module_title: str,
+    dataset_name: str,
+    timestamp_str: str,
+    tab_color: str,
+) -> None:
+    """Write and style a structured statistical result DataFrame."""
+    n_cols = max(1, len(sheet_df.columns))
+    n_rows = len(sheet_df)
+    _apply_sheet_chrome(
+        ws,
+        sheet_title=sheet_name.replace("_", " "),
+        module_title=module_title,
+        dataset_name=dataset_name,
+        timestamp_str=timestamp_str,
+        span_cols=n_cols,
+        tab_color=tab_color,
+    )
+
+    header_row = 5
+    data_start = 6
+    thin_grid = Side(style="thin", color="D6D3C4")
+    med_ink = Side(style="medium", color="111111")
+    gold_side = Side(style="medium", color="FFD928")
+    header_fill = PatternFill("solid", fgColor="1F2937")
+    white_fill = PatternFill("solid", fgColor="FFFFFF")
+    cream_fill = PatternFill("solid", fgColor="FFFDF4")
+
+    is_corr_matrix = sheet_name == "Matriks_Korelasi"
+    col_widths = [max(14, len(str(col)) + 4) for col in sheet_df.columns]
+
+    # Table headers
+    for c_idx, col_name in enumerate(sheet_df.columns, start=1):
+        cell = ws.cell(row=header_row, column=c_idx, value=str(col_name))
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = Border(
+            left=med_ink if c_idx == 1 else thin_grid,
+            right=med_ink if c_idx == n_cols else thin_grid,
+            top=med_ink,
+            bottom=gold_side,
+        )
+    ws.row_dimensions[header_row].height = 26
+
+    # Data rows
+    for r_offset, row_tuple in enumerate(sheet_df.itertuples(index=False, name=None)):
+        excel_row = data_start + r_offset
+        is_last = r_offset == n_rows - 1
+        base_fill = white_fill if r_offset % 2 == 0 else cream_fill
+        max_lines = 1
+
+        for c_idx, raw_val in enumerate(row_tuple, start=1):
+            val = _excel_cell_value(raw_val)
+            cell = ws.cell(row=excel_row, column=c_idx, value=val)
+            col_header = str(sheet_df.columns[c_idx - 1]).lower()
+
+            cell_fill = base_fill
+            cell_font = Font(name="Calibri", size=10, color="111111")
+
+            if isinstance(val, int) and not isinstance(val, bool):
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif isinstance(val, float):
+                if "%" in col_header or "persen" in col_header:
+                    cell.number_format = "0.00"
+                elif is_corr_matrix:
+                    cell.number_format = "0.000"
+                    hm_hex = _corr_heatmap_fill(val)
+                    if hm_hex:
+                        cell_fill = PatternFill("solid", fgColor=hm_hex)
+                else:
+                    cell.number_format = "0.0000"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            else:
+                text_val = str(val)
+                if c_idx == 1 and ("metrik" in col_header or "variabel" in col_header or "uji" in col_header):
+                    cell_font = Font(name="Calibri", size=10, bold=True, color="111111")
+                sem = _semantic_style(text_val)
+                if sem is not None:
+                    cell_fill = PatternFill("solid", fgColor=sem[0])
+                    cell_font = Font(name="Calibri", size=10, bold=True, color=sem[1])
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            cell.fill = cell_fill
+            cell.font = cell_font
+            cell.border = Border(
+                left=med_ink if c_idx == 1 else thin_grid,
+                right=med_ink if c_idx == n_cols else thin_grid,
+                top=thin_grid,
+                bottom=med_ink if is_last else thin_grid,
+            )
+
+            disp_len = len(str(val))
+            col_widths[c_idx - 1] = min(46, max(col_widths[c_idx - 1], disp_len + 4))
+            if disp_len > 36:
+                max_lines = max(max_lines, math.ceil(disp_len / 36))
+
+        ws.row_dimensions[excel_row].height = max(20, max_lines * 15 + 4)
+
+    for c_idx, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(c_idx)].width = width
+
+    ws.freeze_panes = f"A{data_start}"
+    if n_rows > 0:
+        ws.auto_filter.ref = f"A{header_row}:{get_column_letter(n_cols)}{header_row + n_rows}"
+
+
+def export_results_to_excel(
+    sheets: dict[str, pd.DataFrame],
+    *,
+    module_title: str = "",
+    dataset_name: str = "",
+) -> bytes:
+    """Export multiple result DataFrames into a styled multi-sheet .xlsx workbook."""
     buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        for sheet_name, sheet_df in sheets.items():
-            safe_name = sheet_name[:31].replace("/", "_").replace("\\", "_")
-            sheet_df.to_excel(writer, sheet_name=safe_name, index=False)
+    timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    normalized_items: list[tuple[str, pd.DataFrame]] = []
+    for sheet_name, sheet_df in sheets.items():
+        safe_name = sheet_name[:31].replace("/", "_").replace("\\", "_")
+        normalized_items.append((safe_name, sheet_df))
+
+    other_sheets = [(name, df) for name, df in normalized_items if name != "Narasi_Klinis"]
+
+    wb = openpyxl.Workbook()
+    # Remove default empty sheet after creating styled sheets
+    default_ws = wb.active
+
+    tab_palette = ["FF7138", "2458E8", "2FA84F"]
+    data_idx = 0
+
+    for safe_name, sheet_df in normalized_items:
+        ws = wb.create_sheet(title=safe_name)
+        if safe_name == "Narasi_Klinis":
+            _style_narrative_sheet(
+                ws,
+                sheet_df=sheet_df,
+                other_sheets=other_sheets,
+                module_title=module_title,
+                dataset_name=dataset_name,
+                timestamp_str=timestamp_str,
+            )
+        else:
+            _style_data_sheet(
+                ws,
+                sheet_name=safe_name,
+                sheet_df=sheet_df,
+                module_title=module_title,
+                dataset_name=dataset_name,
+                timestamp_str=timestamp_str,
+                tab_color=tab_palette[data_idx % len(tab_palette)],
+            )
+            data_idx += 1
+
+    wb.remove(default_ws)
+    wb.save(buffer)
     buffer.seek(0)
     return buffer.getvalue()
