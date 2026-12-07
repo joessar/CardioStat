@@ -57,19 +57,3 @@ Alur kerja analisis bertahap di dalam satu halaman:
 - **Dataset bawaan:** `data/heart_attack_prediction_dataset.csv` — 8.763 pasien dengan 26 variabel asli (demografi, biomarker, gaya hidup, dan status risiko serangan jantung).
 - **Data sendiri:** mendukung unggahan `.csv`, `.xlsx`, dan `.xls`; kolom tekanan darah bergabung (`Sistolik/Diastolik`) dideteksi dan dipisah otomatis.
 
----
-
-## Struktur Proyek
-
-```text
-CardioStat/
-├── app.py                                  # Antarmuka Streamlit, gaya neo-brutalist & visualisasi Plotly
-├── dashboard.py                            # Tab Dashboard Ringkasan Klinis (filter, KPI, 6 panel chart)
-├── stats_engine.py                         # Mesin perhitungan statistik, narasi klinis & ekspor Excel
-├── assets/
-│   └── dashboard.png                       # Tangkapan layar Dashboard Ringkasan Klinis
-├── data/
-│   ├── heart_attack_prediction_dataset.csv # Dataset bawaan (8.763 pasien, 26 variabel asli)
-│   └── *.png                               # Foto dosen pembimbing & tim developer ("Tentang Kami")
-└── .gitignore
-```
