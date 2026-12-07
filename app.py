@@ -479,6 +479,9 @@ p, li, label, .stMarkdown {
 }
 
 .brand-logo {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
     background-color: var(--yellow);
     border: 3px solid var(--ink);
     padding: 0.5rem 1.3rem;
@@ -491,6 +494,20 @@ p, li, label, .stMarkdown {
     text-transform: uppercase;
     color: var(--ink);
     border-radius: 8px;
+}
+
+.brand-mark {
+    display: block;
+    width: 38px;
+    height: 38px;
+    flex: 0 0 auto;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+.brand-text {
+    white-space: nowrap;
 }
 
 .stage-indicator {
@@ -2115,6 +2132,11 @@ hr {
         box-shadow: 4px 4px 0 var(--ink);
     }
 
+    .brand-mark {
+        width: 32px;
+        height: 32px;
+    }
+
     .stage-indicator {
         gap: 8px;
         padding: 5px 7px;
@@ -2247,6 +2269,11 @@ hr {
         padding: 0.4rem 0.7rem;
         border-width: 2px;
         box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .brand-mark {
+        width: 26px;
+        height: 26px;
     }
 
     .stage-indicator {
@@ -2479,6 +2506,12 @@ def render_header(target: Any | None = None) -> None:
     stage = max(1, min(_current_stage(), TOTAL_STAGES))
     active_label = STAGE_STEPS[stage - 1][1]
     renderer = target if target is not None else st
+    brand_mark = (
+        f'<img class="brand-mark" src="{_favicon_data_uri(FAVICON_SVG)}" '
+        'alt="Logo CardioStat">'
+        if FAVICON_SVG.exists()
+        else ""
+    )
 
     steps_html = []
     for number, (short_label, long_label) in enumerate(STAGE_STEPS, start=1):
@@ -2500,7 +2533,10 @@ def render_header(target: Any | None = None) -> None:
         f"""
         <div class="full-width-header-wrapper">
             <div class="main-header-container">
-                <div class="brand-logo">CARDIOSTAT</div>
+                <div class="brand-logo">
+                    {brand_mark}
+                    <span class="brand-text">CARDIOSTAT</span>
+                </div>
                 <div class="stage-indicator" role="group" aria-label="Tahap {stage} dari {TOTAL_STAGES}: {html.escape(active_label)}">
                     <span class="stage-summary" aria-hidden="true">TAHAP <strong>{stage}</strong> / {TOTAL_STAGES}</span>
                     <ol class="stage-track">
