@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
+import mimetypes
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +17,8 @@ import streamlit as st
 import stats_engine
 
 importlib.reload(stats_engine)
+from dashboard import render_dashboard
 from stats_engine import (
-    CLINICAL_CUTOFFS,
     classify_columns,
     export_results_to_excel,
     load_dataset,
@@ -38,6 +40,30 @@ ANALYSIS_MODULES = [
     ("komparasi_multi", "4. Uji Beda >2 Kelompok (ANOVA / Kruskal-Wallis)"),
     ("asosiasi", "5. Uji Asosiasi (Chi-Square & Cramér's V)"),
     ("korelasi_regresi", "6. Korelasi & Regresi Berganda"),
+]
+
+# Tim di balik CardioStat (section "Tentang Kami" pada halaman unggah).
+TEAM_MEMBERS: list[dict[str, str | None]] = [
+    {
+        "name": "Dr. Muh. Asriadi AM, S.Pd., M.Pd.",
+        "role": "Dosen Pembimbing",
+        "photo": "data/Dosen Pembimbing.png",
+    },
+    {
+        "name": "Adzril Ilham Ramadhan",
+        "role": "NIM: 2401263",
+        "photo": "data/Adzril.png",
+    },
+    {
+        "name": "Muhammad Ihsan Ansori",
+        "role": "NIM: 2400409",
+        "photo": "data/Ansor.png",
+    },
+    {
+        "name": "Moch. Yussar Rizky",
+        "role": "NIM: 2403195",
+        "photo": "data/Yussar.png",
+    },
 ]
 
 MODULE_INFO: dict[str, dict[str, str]] = {
@@ -90,56 +116,1361 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .main-header {
-        background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 55%, #b91c1c 100%);
-        padding: 1.5rem 2rem;
-        border-radius: 12px;
-        color: #ffffff;
-        margin-bottom: 1.25rem;
-        box-shadow: 0 4px 14px rgba(127, 29, 29, 0.18);
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+:root {
+    --bg: #F8F8EE;
+    --yellow: #FFD928;
+    --ink: #111111;
+    --orange: #FF7138;
+    --blue: #2458E8;
+    --card: #FFFDF4;
+    --drop-bg: #F2F1E4;
+    --muted: #55554E;
+    --font-display: 'Space Grotesk', 'Inter', sans-serif;
+    --font-body: 'Inter', sans-serif;
+    --font-heavy: 'Inter', 'Space Grotesk', sans-serif;
+}
+
+/* Base ------------------------------------------------------------ */
+html,
+body {
+    background-color: var(--bg) !important;
+    color: var(--ink) !important;
+    font-family: var(--font-body) !important;
+}
+
+/* IMPORTANT: do not override .stApp position. Streamlit fills the
+   viewport with an absolutely positioned .stApp; forcing relative
+   collapses it to 0px height and clips the whole page. */
+.stApp {
+    background-color: var(--bg) !important;
+}
+
+[data-testid="stAppViewContainer"] {
+    background-color: var(--bg) !important;
+}
+
+/* Subtle pale-blue arc in the lower-left, as in the reference. */
+[data-testid="stMain"] {
+    isolation: isolate;
+}
+
+.bg-deco-circle {
+    position: fixed;
+    left: -260px;
+    bottom: -300px;
+    width: 720px;
+    height: 720px;
+    background-color: #E5EFF8;
+    border-radius: 50%;
+    z-index: -1;
+    pointer-events: none;
+}
+
+/* Keep the decorative layer out of the content flow so it adds no gap. */
+[data-testid="stElementContainer"]:has(.bg-deco-circle) {
+    position: absolute !important;
+    width: 0 !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+}
+
+[data-testid="stHeader"],
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stStatusWidget"],
+[data-testid="stAppDeployButton"],
+#MainMenu,
+footer {
+    display: none !important;
+}
+
+[data-testid="stMainBlockContainer"] {
+    max-width: 1440px !important;
+    margin: 0 auto !important;
+    padding: 118px 48px 96px !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display) !important;
+    color: var(--ink) !important;
+    letter-spacing: -0.02em;
+}
+
+p, li, label, .stMarkdown {
+    color: var(--ink);
+}
+
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li,
+[data-testid="stMarkdownContainer"] span:not(.pill),
+[data-testid="stWidgetLabel"],
+[data-testid="stMetricLabel"],
+[data-testid="stMetricValue"] {
+    font-family: var(--font-body) !important;
+}
+
+/* Navbar ---------------------------------------------------------- */
+.full-width-header-wrapper {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: 96px;
+    background-color: var(--bg);
+    border-bottom: 3px solid var(--ink);
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+}
+
+.main-header-container {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 0 48px;
+}
+
+.brand-logo {
+    background-color: var(--yellow);
+    border: 3px solid var(--ink);
+    padding: 0.5rem 1.3rem;
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 1.62rem;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    box-shadow: 5px 5px 0 var(--ink);
+    text-transform: uppercase;
+    color: var(--ink);
+    border-radius: 8px;
+}
+
+.stage-indicator {
+    background-color: var(--yellow);
+    border: 3px solid var(--ink);
+    padding: 0.55rem 1.1rem;
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 0.95rem;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    box-shadow: 5px 5px 0 var(--ink);
+    color: var(--ink);
+    border-radius: 8px;
+}
+
+/* Hero ------------------------------------------------------------ */
+.hero-badge {
+    display: inline-block;
+    background-color: var(--orange);
+    color: var(--ink);
+    border: 3px solid var(--ink);
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 0.9rem;
+    line-height: 1;
+    padding: 0.55rem 1.15rem;
+    margin-bottom: 1.25rem;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    box-shadow: 4px 4px 0 var(--ink);
+    border-radius: 4px;
+}
+
+.hero-title {
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 76px !important;
+    line-height: 0.98 !important;
+    margin: 0 0 1.15rem 0 !important;
+    padding: 0 !important;
+    color: var(--ink);
+    letter-spacing: -0.05em !important;
+    max-width: 660px;
+}
+
+.hero-subtitle {
+    font-family: var(--font-body) !important;
+    font-size: 22px !important;
+    font-weight: 700 !important;
+    margin: 0 0 0.55rem 0 !important;
+    padding: 0 !important;
+    color: var(--ink);
+    line-height: 1.35 !important;
+    letter-spacing: -0.01em;
+}
+
+.hero-desc {
+    font-family: var(--font-body) !important;
+    font-size: 16.5px !important;
+    color: var(--muted);
+    max-width: 580px;
+    line-height: 1.6 !important;
+    font-weight: 500 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+/* Upload card ----------------------------------------------------- */
+.st-key-upload_card {
+    --card-pad: 28px;
+    --drop-h: 340px;
+    position: relative !important;
+    background-color: var(--card) !important;
+    border: 3px solid var(--ink) !important;
+    border-radius: 12px !important;
+    box-shadow: 8px 8px 0 var(--ink) !important;
+    padding: var(--card-pad) !important;
+    gap: 0.8rem !important;
+}
+
+/* The callout's anchor: the column holding the upload card. */
+.st-key-hero_row [data-testid="stColumn"]:has(.st-key-upload_card) {
+    position: relative !important;
+}
+
+.st-key-hero_row [data-testid="stColumn"]:has(.info-callout) > [data-testid="stVerticalBlock"] {
+    position: static !important;
+}
+
+/* Pull the callout out of the flow so it overlaps instead of stacking. */
+[data-testid="stElementContainer"]:has(.info-callout) {
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    width: auto !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    z-index: 30 !important;
+}
+
+/* Keep the inner Streamlit stack tight and predictable */
+.st-key-upload_card [data-testid="stVerticalBlock"] {
+    gap: 0.8rem !important;
+}
+
+.st-key-upload_card [data-testid="stElementContainer"] {
+    margin: 0 !important;
+}
+
+.dropzone-container {
+    position: relative;
+    width: 100%;
+    height: var(--drop-h);
+    border: 2px dashed #9D9D92;
+    border-radius: 8px;
+    background-color: var(--drop-bg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 22px 18px;
+    margin-bottom: 0;
+    overflow: hidden;
+}
+
+.upload-icon {
+    margin-bottom: 0.75rem;
+    color: var(--ink);
+    line-height: 0;
+}
+
+.upload-icon svg {
+    width: 62px;
+    height: 62px;
+    display: block;
+}
+
+.dropzone-title {
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 1.85rem;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+    margin-bottom: 0.3rem;
+}
+
+.dropzone-sub {
+    font-family: var(--font-body) !important;
+    font-size: 1.05rem !important;
+    font-weight: 500 !important;
+    color: var(--ink);
+    margin-bottom: 0.55rem;
+}
+
+.format-pills {
+    display: flex;
+    justify-content: center;
+    gap: 0.55rem;
+    margin: 0.55rem 0 0.6rem 0;
+}
+
+.pill {
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    padding: 0.35rem 0.9rem;
+    border-radius: 4px;
+    font-family: var(--font-heavy);
+    font-weight: 800;
+    font-size: 0.85rem;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    box-shadow: 2px 2px 0 var(--ink);
+    color: var(--ink);
+}
+
+.dropzone-note {
+    font-family: var(--font-body) !important;
+    font-size: 0.9rem !important;
+    font-weight: 500;
+    color: var(--ink);
+}
+
+/* Real file uploader, made invisible but laid exactly over the
+   custom dropzone so clicking/dropping still uses Streamlit. */
+.st-key-upload_card [data-testid="stElementContainer"]:has([data-testid="stFileUploader"]) {
+    position: absolute !important;
+    top: var(--card-pad) !important;
+    left: var(--card-pad) !important;
+    right: var(--card-pad) !important;
+    height: var(--drop-h) !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    z-index: 5 !important;
+}
+
+.st-key-upload_card [data-testid="stFileUploader"] {
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    opacity: 0 !important;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] {
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    cursor: pointer !important;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] > span {
+    position: absolute !important;
+    inset: 0 !important;
+    display: block !important;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    cursor: pointer !important;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzoneInstructions"] {
+    display: none !important;
+}
+
+.st-key-upload_card .st-key-load_dataset_btn button {
+    width: 100% !important;
+    min-height: 58px !important;
+    height: 58px !important;
+    margin-top: 0.15rem !important;
+    background-color: var(--yellow) !important;
+    color: var(--ink) !important;
+    border: 3px solid var(--ink) !important;
+    border-radius: 8px !important;
+    box-shadow: 5px 5px 0 var(--ink) !important;
+    font-family: var(--font-heavy) !important;
+    font-weight: 800 !important;
+    font-size: 1.2rem !important;
+    letter-spacing: -0.015em !important;
+    transition: transform 0.06s ease, box-shadow 0.06s ease !important;
+}
+
+.st-key-upload_card .st-key-load_dataset_btn button p,
+.st-key-upload_card .st-key-load_dataset_btn button span,
+.st-key-upload_card .st-key-load_dataset_btn button div {
+    font-family: var(--font-heavy) !important;
+    font-weight: 800 !important;
+    font-size: 1.2rem !important;
+    color: var(--ink) !important;
+    margin: 0 !important;
+}
+
+.st-key-upload_card .st-key-load_dataset_btn button:hover {
+    transform: translate(-2px, -2px) !important;
+    box-shadow: 7px 7px 0 var(--ink) !important;
+    background-color: var(--yellow) !important;
+}
+
+.st-key-upload_card .st-key-load_dataset_btn button:active {
+    transform: translate(2px, 2px) !important;
+    box-shadow: 1px 1px 0 var(--ink) !important;
+}
+
+.st-key-upload_card .st-key-load_dataset_btn button:focus:not(:active) {
+    border-color: var(--ink) !important;
+    color: var(--ink) !important;
+}
+
+/* Analysis module navigation (stage 3) ---------------------------- */
+[class*="st-key-modnav_"] div.stButton > button {
+    width: 100% !important;
+    min-height: 58px !important;
+    height: auto !important;
+    padding: 9px 12px !important;
+    background-color: #FFFFFF !important;
+    color: var(--ink) !important;
+    border: 2px solid var(--ink) !important;
+    border-radius: 8px !important;
+    box-shadow: 3px 3px 0 var(--ink) !important;
+    white-space: normal !important;
+    line-height: 1.25 !important;
+}
+
+[class*="st-key-modnav_"] div.stButton > button p {
+    font-family: var(--font-display) !important;
+    font-weight: 700 !important;
+    font-size: 0.85rem !important;
+    color: var(--ink) !important;
+    white-space: normal !important;
+    margin: 0 !important;
+    line-height: 1.3 !important;
+}
+
+[class*="st-key-modnav_"] div.stButton > button[kind="primary"] {
+    background-color: var(--yellow) !important;
+    box-shadow: 4px 4px 0 var(--ink) !important;
+}
+
+[class*="st-key-modnav_"] div.stButton > button:hover {
+    background-color: var(--yellow) !important;
+    transform: translate(-1px, -1px) !important;
+    box-shadow: 4px 4px 0 var(--ink) !important;
+}
+
+/* Info notification ----------------------------------------------- */
+/* Anchored to the upload card and overlapping its top-right corner,
+   exactly as in the mockup. It sits above the card border only, so the
+   dropzone and the CTA stay fully usable. */
+.info-callout {
+    position: absolute;
+    top: -44px;
+    right: -34px;
+    background-color: var(--blue);
+    color: #FFFFFF;
+    padding: 12px 14px;
+    border: 3px solid var(--ink);
+    box-shadow: 5px 5px 0 var(--ink);
+    width: 300px;
+    max-width: calc(100vw - 36px);
+    z-index: 30;
+    display: flex;
+    gap: 11px;
+    align-items: flex-start;
+    border-radius: 8px;
+    pointer-events: none;
+    animation: toast-in 0.25s ease-out both, toast-out 0.45s ease-in 14s forwards;
+}
+
+.info-callout .info-icon {
+    font-size: 1rem;
+    font-weight: 800;
+    background: #FFFFFF;
+    color: var(--blue);
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid var(--ink);
+    line-height: 1;
+}
+
+.info-callout .info-text {
+    font-family: var(--font-body) !important;
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #FFFFFF;
+}
+
+@keyframes toast-in {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes toast-out {
+    to { opacity: 0; visibility: hidden; transform: translateY(10px); }
+}
+
+/* Dataset toolbar (after a dataset is loaded) --------------------- */
+.dataset-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--card);
+    border: 2px solid var(--ink);
+    box-shadow: 3px 3px 0 var(--ink);
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: 0.88rem;
+    color: var(--ink);
+    margin-bottom: 0.4rem;
+}
+
+.dataset-dot {
+    width: 10px;
+    height: 10px;
+    background: var(--orange);
+    border: 2px solid var(--ink);
+    border-radius: 50%;
+    flex: none;
+}
+
+/* Buttons --------------------------------------------------------- */
+div.stButton > button,
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-secondary"],
+[data-testid="stDownloadButton"] button {
+    font-family: var(--font-display) !important;
+    font-weight: 700 !important;
+    border: 2px solid var(--ink) !important;
+    border-radius: 8px !important;
+    box-shadow: 3px 3px 0 var(--ink) !important;
+    min-height: 44px !important;
+    transition: transform 0.06s ease, box-shadow 0.06s ease !important;
+}
+
+[data-testid="stBaseButton-primary"],
+div.stButton > button[kind="primary"],
+[data-testid="stDownloadButton"] button {
+    background-color: var(--yellow) !important;
+    color: var(--ink) !important;
+}
+
+[data-testid="stBaseButton-secondary"],
+div.stButton > button[kind="secondary"] {
+    background-color: #FFFFFF !important;
+    color: var(--ink) !important;
+}
+
+div.stButton > button:hover,
+[data-testid="stBaseButton-primary"]:hover,
+[data-testid="stBaseButton-secondary"]:hover,
+[data-testid="stDownloadButton"] button:hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 4px 4px 0 var(--ink) !important;
+}
+
+div.stButton > button:active,
+[data-testid="stBaseButton-primary"]:active,
+[data-testid="stBaseButton-secondary"]:active {
+    transform: translate(2px, 2px);
+    box-shadow: 1px 1px 0 var(--ink) !important;
+}
+
+/* Tabs ------------------------------------------------------------ */
+[data-testid="stTabs"] [role="tablist"] {
+    gap: 8px !important;
+    border-bottom: 3px solid var(--ink) !important;
+    padding-bottom: 8px !important;
+}
+
+[data-testid="stTabs"] [data-testid="stTab"] {
+    background: #FFFFFF !important;
+    border: 2px solid var(--ink) !important;
+    border-radius: 8px !important;
+    box-shadow: 3px 3px 0 var(--ink) !important;
+    padding: 5px 14px !important;
+    color: var(--ink) !important;
+}
+
+[data-testid="stTabs"] [data-testid="stTab"] p {
+    font-family: var(--font-display) !important;
+    font-weight: 700 !important;
+    color: var(--ink) !important;
+    font-size: 0.95rem !important;
+    margin: 0 !important;
+}
+
+[data-testid="stTabs"] [data-testid="stTab"][aria-selected="true"] {
+    background: var(--yellow) !important;
+}
+
+[data-testid="stTabs"] [data-testid="stTab"] .react-aria-SelectionIndicator,
+[data-testid="stTabs"] [role="tablist"] > div::after {
+    display: none !important;
+}
+
+/* Metrics / cards / expanders ------------------------------------- */
+[data-testid="stMetric"] {
+    background-color: var(--card) !important;
+    border: 3px solid var(--ink) !important;
+    padding: 14px 16px !important;
+    box-shadow: 4px 4px 0 var(--ink) !important;
+    border-radius: 10px !important;
+}
+
+[data-testid="stMetricLabel"] {
+    font-family: var(--font-display) !important;
+    font-weight: 600 !important;
+    color: var(--ink) !important;
+}
+
+[data-testid="stMetricValue"] {
+    font-family: var(--font-display) !important;
+    font-weight: 700 !important;
+    color: var(--ink) !important;
+    font-size: 1.6rem !important;
+    line-height: 1.15 !important;
+}
+
+[data-testid="stExpander"] {
+    background-color: var(--card) !important;
+    border: 2px solid var(--ink) !important;
+    box-shadow: 4px 4px 0 var(--ink) !important;
+    border-radius: 10px !important;
+    overflow: hidden;
+}
+
+[data-testid="stExpander"] summary {
+    font-family: var(--font-display) !important;
+    font-weight: 700 !important;
+    color: var(--ink) !important;
+}
+
+.clinical-box {
+    background-color: var(--card);
+    border: 3px solid var(--ink);
+    padding: 1.35rem 1.5rem;
+    box-shadow: 5px 5px 0 var(--ink);
+    border-radius: 10px;
+    margin-bottom: 1.5rem;
+    color: var(--ink);
+}
+
+[data-testid="stDataFrame"] {    border: 2px solid var(--ink);
+    border-radius: 8px;
+    box-shadow: 4px 4px 0 var(--ink);
+    overflow: hidden;
+}
+
+[data-testid="stAlert"] {
+    border: 2px solid var(--ink) !important;
+    border-radius: 8px !important;
+    box-shadow: 3px 3px 0 var(--ink) !important;
+    background-color: var(--card) !important;
+}
+
+[data-testid="stAlert"] [data-testid="stAlertContainer"] {
+    background-color: transparent !important;
+    border: 0 !important;
+    color: var(--ink) !important;
+}
+
+[data-testid="stAlert"] [data-testid="stAlertContainer"] p,
+[data-testid="stAlert"] [data-testid="stAlertContainer"] div,
+[data-testid="stAlert"] [data-testid="stAlertContainer"] span {
+    color: var(--ink) !important;
+    font-family: var(--font-body) !important;
+    font-weight: 500 !important;
+}
+
+[data-testid="stAlert"] [data-testid="stAlertContentError"] {
+    border-left: 6px solid #D92D20 !important;
+    padding-left: 10px !important;
+}
+
+[data-testid="stAlert"] [data-testid="stAlertContentInfo"] {
+    border-left: 6px solid var(--blue) !important;
+    padding-left: 10px !important;
+}
+
+[data-testid="stAlert"] [data-testid="stAlertContentWarning"] {
+    border-left: 6px solid var(--orange) !important;
+    padding-left: 10px !important;
+}
+
+/* Bordered containers (st.container(border=True)) get the same
+   neo-brutalist treatment as the cards. */
+[class*="st-key-bordered_"] {
+    border: 3px solid var(--ink) !important;
+    border-radius: 10px !important;
+    box-shadow: 4px 4px 0 var(--ink) !important;
+    background-color: var(--card) !important;
+    padding: 1.1rem 1.25rem !important;
+}
+
+[class*="st-key-bordered_"] [data-testid="stHorizontalBlock"] {
+    gap: 0.9rem !important;
+}
+
+[data-testid="stVerticalBlock"] {
+    color: var(--ink) !important;
+}
+
+/* Inputs inside bordered config containers */
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div,
+[data-testid="stSelectbox"] [role="combobox"] {
+    border: 2px solid var(--ink) !important;
+    border-radius: 6px !important;
+    background-color: #FFFFFF !important;
+    box-shadow: none !important;
+}
+
+[data-testid="stSelectbox"] label,
+[data-testid="stMultiSelect"] label,
+[data-testid="stTextInput"] label,
+[data-testid="stNumberInput"] label,
+[data-testid="stSlider"] label {
+    font-family: var(--font-body) !important;
+    font-weight: 600 !important;
+    color: var(--ink) !important;
+}
+
+[data-testid="stSlider"] [role="slider"] {
+    background-color: var(--yellow) !important;
+    border: 2px solid var(--ink) !important;
+    box-shadow: 2px 2px 0 var(--ink) !important;
+}
+
+hr {
+    border: 0 !important;
+    border-top: 2px solid var(--ink) !important;
+    opacity: 1 !important;
+    margin: 1.6rem 0 !important;
+}
+
+/* Inputs ---------------------------------------------------------- */
+[data-testid="stTextInput"] input,
+[data-testid="stNumberInput"] input,
+[data-testid="stTextArea"] textarea {
+    border: 2px solid var(--ink) !important;
+    border-radius: 6px !important;
+    background: #FFFFFF !important;
+    color: var(--ink) !important;
+}
+
+[data-baseweb="select"] > div {
+    border: 2px solid var(--ink) !important;
+    border-radius: 6px !important;
+    background: #FFFFFF !important;
+    color: var(--ink) !important;
+}
+
+[data-testid="stMultiSelect"] [data-baseweb="tag"] {
+    background-color: var(--yellow) !important;
+    color: var(--ink) !important;
+    border: 1px solid var(--ink) !important;
+}
+
+[data-testid="stMultiSelect"] [data-baseweb="tag"] span {
+    color: var(--ink) !important;
+    font-family: var(--font-body) !important;
+    font-weight: 600 !important;
+}
+
+/* Plotly figures -------------------------------------------------- */
+.js-plotly-plot {
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    box-shadow: 4px 4px 0 var(--ink);
+    background: #FFFFFF;
+    padding: 6px;
+}
+
+/* Dashboard Ringkasan Klinis (mock-up panel) ---------------------- */
+.section-banner {
+    display: inline-block;
+    background-color: var(--orange);
+    border: 3px solid var(--ink);
+    border-radius: 6px;
+    box-shadow: 4px 4px 0 var(--ink);
+    padding: 0.45rem 1.05rem;
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 1.05rem;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--ink);
+    margin: 0 0 1.1rem 0;
+}
+
+.st-key-dash_filter_box {
+    background-color: var(--card) !important;
+    border: 3px solid var(--ink) !important;
+    border-radius: 10px !important;
+    box-shadow: 5px 5px 0 var(--ink) !important;
+    padding: 16px 20px 4px !important;
+    gap: 0.4rem !important;
+}
+
+.dash-filter-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 1.02rem;
+    color: var(--ink);
+    margin-bottom: 0.35rem;
+}
+
+.dash-filter-icon {
+    display: inline-flex;
+    align-items: center;
+    line-height: 0;
+}
+
+.dash-filter-icon svg {
+    width: 16px;
+    height: 16px;
+}
+
+.stat-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px;
+    margin: 0.4rem 0 1.2rem 0;
+}
+
+.stat-card {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    background-color: var(--card);
+    border: 3px solid var(--ink);
+    border-radius: 10px;
+    box-shadow: 5px 5px 0 var(--ink);
+    padding: 12px 14px;
+    min-height: 104px;
+}
+
+.stat-label {
+    font-family: var(--font-body);
+    font-weight: 600;
+    font-size: 0.82rem;
+    line-height: 1.25;
+    color: var(--ink);
+}
+
+.stat-value {
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 1.65rem;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    margin-top: 2px;
+}
+
+.stat-sub {
+    font-family: var(--font-body);
+    font-weight: 600;
+    font-size: 0.72rem;
+    color: var(--muted);
+    margin-top: 4px;
+}
+
+.stat-icon {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 0;
+    color: var(--ink);
+}
+
+.stat-icon svg {
+    display: block;
+    width: 27px;
+    height: 27px;
+}
+
+[class*="st-key-dashpanel_"] {
+    border: 3px solid var(--ink) !important;
+    border-radius: 10px !important;
+    box-shadow: 5px 5px 0 var(--ink) !important;
+    overflow: hidden !important;
+    background-color: #FFFFFF !important;
+    padding: 0 !important;
+    gap: 0 !important;
+    margin-bottom: 20px !important;
+}
+
+[class*="st-key-dashpanel_"] > [data-testid="stVerticalBlock"] {
+    gap: 0 !important;
+}
+
+[class*="st-key-dashpanel_"] [data-testid="stElementContainer"] {
+    margin: 0 !important;
+}
+
+.dash-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background-color: var(--yellow);
+    border-bottom: 3px solid var(--ink);
+    padding: 8px 14px;
+    margin: 0 !important;
+}
+
+.dash-panel-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 0;
+    flex: 0 0 auto;
+}
+
+.dash-panel-icon svg {
+    width: 17px;
+    height: 17px;
+    display: block;
+}
+
+.dash-panel-title {
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 0.95rem;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+}
+
+[class*="st-key-dashpanel_"] [data-testid="stPlotlyChart"] {
+    padding: 4px 8px 6px !important;
+}
+
+[class*="st-key-dashpanel_"] [data-testid="stAlert"] {
+    margin: 12px !important;
+}
+
+/* Plotly figures di dalam panel tidak perlu bingkai ganda */
+[class*="st-key-dashpanel_"] .js-plotly-plot {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+}
+
+/* Tentang Kami ---------------------------------------------------- */
+.team-section {
+    display: flex;
+    align-items: flex-start;
+    gap: 26px;
+    margin-top: 44px;
+    padding-top: 28px;
+    border-top: 3px solid var(--ink);
+    width: 100%;
+}
+
+.team-intro {
+    flex: 0 0 268px;
+    max-width: 268px;
+}
+
+.team-heading {
+    display: inline-block;
+    background-color: var(--yellow);
+    border: 3px solid var(--ink);
+    box-shadow: 4px 4px 0 var(--ink);
+    border-radius: 8px;
+    padding: 0.45rem 1rem;
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 1.75rem;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+    margin-bottom: 0.95rem;
+}
+
+.team-text {
+    font-family: var(--font-body) !important;
+    font-size: 0.86rem !important;
+    font-weight: 500 !important;
+    line-height: 1.55 !important;
+    color: var(--ink);
+    margin: 0 !important;
+}
+
+.team-grid {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.team-card {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    background-color: var(--card);
+    border: 3px solid var(--ink);
+    border-radius: 10px;
+    box-shadow: 5px 5px 0 var(--ink);
+    padding: 11px;
+    min-height: 128px;
+}
+
+.team-photo {
+    flex: 0 0 84px;
+    width: 84px;
+    height: 102px;
+    border: 2px solid var(--ink);
+    border-radius: 6px;
+    overflow: hidden;
+    background-color: #EDEBDA;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.team-photo img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.team-photo .team-initial {
+    font-family: var(--font-heavy);
+    font-weight: 900;
+    font-size: 2rem;
+    color: var(--ink);
+    opacity: 0.55;
+}
+
+.team-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.team-name {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 0.92rem;
+    line-height: 1.3;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+
+.team-role {
+    display: inline-block;
+    align-self: flex-start;
+    max-width: 100%;
+    background-color: var(--yellow);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    box-shadow: 2px 2px 0 var(--ink);
+    padding: 0.22rem 0.55rem;
+    font-family: var(--font-body);
+    font-weight: 700;
+    font-size: 0.68rem;
+    line-height: 1.2;
+    color: var(--ink);
+    white-space: nowrap;
+    text-align: center;
+}
+
+/* Responsive ------------------------------------------------------ */
+@media (max-width: 1280px) {
+    .hero-title {
+        font-size: 64px !important;
+        letter-spacing: -0.045em !important;
     }
-    .main-header h1 {
-        margin: 0;
-        font-size: 1.85rem;
-        font-weight: 700;
-        letter-spacing: -0.02em;
+}
+
+@media (max-width: 1100px) {
+    .full-width-header-wrapper {
+        height: 84px;
     }
-    .main-header p {
-        margin: 0.35rem 0 0 0;
-        font-size: 0.96rem;
-        color: #fee2e2;
+
+    .main-header-container {
+        padding: 0 24px;
     }
-    .stage-badge {
-        display: inline-block;
-        background-color: #fef2f2;
-        color: #991b1b;
-        border: 1px solid #fecaca;
-        font-weight: 700;
-        font-size: 0.78rem;
-        padding: 0.2rem 0.65rem;
-        border-radius: 999px;
-        margin-bottom: 0.35rem;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
+
+    .brand-logo {
+        font-size: 1.35rem;
+        padding: 0.44rem 0.95rem;
+        box-shadow: 4px 4px 0 var(--ink);
     }
-    .clinical-box {
-        background-color: #f8fafc;
-        border-left: 5px solid #991b1b;
-        padding: 1rem 1.25rem;
-        border-radius: 0 8px 8px 0;
-        margin: 0.75rem 0 1rem 0;
-        font-size: 0.96rem;
-        line-height: 1.6;
-        color: #1e293b;
+
+    .stage-indicator {
+        font-size: 0.85rem;
+        padding: 0.48rem 0.85rem;
+        box-shadow: 4px 4px 0 var(--ink);
     }
-    div.stButton > button[kind="primary"] {
-        background-color: #991b1b;
-        border-color: #991b1b;
+
+    [data-testid="stMainBlockContainer"] {
+        padding: 110px 32px 120px !important;
     }
-    div.stButton > button[kind="primary"]:hover {
-        background-color: #7f1d1d;
-        border-color: #7f1d1d;
+
+    .main-header-container {
+        max-width: 100%;
     }
+
+    .hero-title {
+        font-size: 62px !important;
+        max-width: none;
+    }
+
+    .hero-subtitle {
+        font-size: 21px !important;
+    }
+
+    .st-key-hero_row [data-testid="stHorizontalBlock"] {
+        flex-direction: column !important;
+        flex-wrap: nowrap !important;
+        gap: 2.4rem !important;
+    }
+
+    .st-key-hero_row [data-testid="stColumn"] {
+        width: 100% !important;
+        min-width: 100% !important;
+        max-width: 100% !important;
+        flex: 1 1 100% !important;
+    }
+
+    .st-key-hero_row [data-testid="stColumn"]:has(.st-key-upload_card) {
+        padding-top: 0 !important;
+    }
+
+    .st-key-upload_card {
+        max-width: 640px;
+    }
+
+    .stat-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+
+    .dash-panel-title {
+        font-size: 0.85rem;
+    }
+
+    /* The card is narrower than the column here, so the callout is not
+       pinned to the card's corner any more: place it as a small info
+       panel below the card instead of letting it overflow the viewport. */
+    [data-testid="stElementContainer"]:has(.info-callout) {
+        position: static !important;
+        height: auto !important;
+        margin: 10px 0 0 0 !important;
+    }
+
+    .info-callout {
+        position: static !important;
+        top: auto !important;
+        right: auto !important;
+        width: auto !important;
+        max-width: 640px !important;
+        box-shadow: 4px 4px 0 var(--ink) !important;
+    }
+
+    .team-section {
+        flex-direction: column;
+        gap: 22px;
+        margin-top: 48px;
+        padding-top: 26px;
+    }
+
+    .team-intro {
+        flex: 0 0 auto;
+        max-width: none;
+    }
+
+    .team-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+    }
+
+    .team-role {
+        white-space: normal;
+    }
+
+    .stat-row {
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)) !important;
+    }
+
+    .st-key-dash_filter_box {
+        padding: 14px 14px 2px !important;
+    }
+
+    .section-banner {
+        font-size: 0.95rem;
+        padding: 0.45rem 0.85rem;
+    }
+}
+
+@media (max-width: 640px) {
+    .full-width-header-wrapper {
+        height: 76px;
+    }
+
+    .main-header-container {
+        padding: 0 16px;
+    }
+
+    .brand-logo {
+        font-size: 1.1rem;
+        padding: 0.4rem 0.7rem;
+        border-width: 2px;
+        box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .stage-indicator {
+        font-size: 0.7rem;
+        padding: 0.42rem 0.62rem;
+        border-width: 2px;
+        box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    [data-testid="stMainBlockContainer"] {
+        padding: 96px 16px 100px !important;
+    }
+
+    [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+        padding-top: 0 !important;
+    }
+
+    .hero-title {
+        font-size: 42px !important;
+        letter-spacing: -0.035em !important;
+        margin-bottom: 1rem !important;
+    }
+
+    .hero-badge {
+        font-size: 0.7rem !important;
+        letter-spacing: 0.06em !important;
+        margin-bottom: 1.2rem !important;
+    }
+
+    .hero-subtitle {
+        font-size: 18px !important;
+    }
+
+    .hero-desc {
+        font-size: 15px !important;
+    }
+
+    .st-key-upload_card {
+        --card-pad: 16px;
+        --drop-h: 272px;
+        box-shadow: 6px 6px 0 var(--ink) !important;
+        max-width: none;
+        width: calc(100% - 8px) !important;
+    }
+
+    .dropzone-title {
+        font-size: 1.4rem !important;
+    }
+
+    .dropzone-sub {
+        font-size: 0.95rem !important;
+    }
+
+    .st-key-upload_card .st-key-load_dataset_btn button {
+        height: 54px !important;
+        min-height: 54px !important;
+        font-size: 0.95rem !important;
+        white-space: nowrap !important;
+    }
+
+    .st-key-upload_card .st-key-load_dataset_btn button p,
+    .st-key-upload_card .st-key-load_dataset_btn button span,
+    .st-key-upload_card .st-key-load_dataset_btn button div {
+        font-size: 0.95rem !important;
+        white-space: nowrap !important;
+    }
+
+    .team-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .team-heading {
+        font-size: 1.5rem;
+    }
+
+    .team-card {
+        min-height: 108px;
+        padding: 10px;
+    }
+
+    .team-photo {
+        flex: 0 0 76px;
+        width: 76px;
+        height: 92px;
+    }
+
+    .info-callout {
+        /* Sit directly on top of the card instead of overlapping outside it. */
+        position: static !important;
+        top: auto !important;
+        right: auto !important;
+        width: auto !important;
+        max-width: 100% !important;
+        margin: 0 0 10px 0 !important;
+        padding: 9px 11px !important;
+        gap: 8px !important;
+        box-shadow: 4px 4px 0 var(--ink) !important;
+    }
+
+    [data-testid="stElementContainer"]:has(.info-callout) {
+        position: static !important;
+        height: auto !important;
+        overflow: visible !important;
+    }
+
+    .info-callout .info-text {
+        font-size: 0.72rem !important;
+    }
+
+    [data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap !important;
+    }
+
+    [data-testid="stColumn"] {
+        width: 100% !important;
+        min-width: 100% !important;
+        max-width: 100% !important;
+        flex: 1 1 100% !important;
+    }
+}
     </style>
     """,
     unsafe_allow_html=True,
@@ -155,6 +1486,8 @@ def init_session_state() -> None:
         "analysis_result": None,
         "analysis_module_ran": None,
         "table_page": 1,
+        "upload_error": None,
+        "uploader_version": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -162,11 +1495,20 @@ def init_session_state() -> None:
 
 
 def render_header() -> None:
+    # Determine stage dynamically
+    stage_text = "TAHAP 1 / 3"
+    if st.session_state.df is not None:
+        stage_text = "TAHAP 2 / 3"
+        if st.session_state.active_module:
+            stage_text = "TAHAP 3 / 3"
+
     st.markdown(
-        """
-        <div class="main-header">
-            <h1>CardioStat Lab</h1>
-            <p>Sistem Analisis Empiris Faktor Risiko Serangan Jantung Berbasis Statistika Terapan (Non-Machine Learning)</p>
+        f"""
+        <div class="full-width-header-wrapper">
+            <div class="main-header-container">
+                <div class="brand-logo">CARDIOSTAT</div>
+                <div class="stage-indicator">{stage_text}</div>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -174,24 +1516,91 @@ def render_header() -> None:
 
 
 def render_stage_1_upload() -> None:
-    st.markdown('<span class="stage-badge">Tahap 1 — Panel Unggah Data</span>', unsafe_allow_html=True)
-    col_up, col_btn = st.columns([3, 1.4], vertical_alignment="bottom")
+    st.markdown('<div class="bg-deco-circle" aria-hidden="true"></div>', unsafe_allow_html=True)
 
-    with col_up:
-        uploaded_file = st.file_uploader(
-            "Unggah Dataset Pasien (.csv, .xlsx, .xls)",
-            type=["csv", "xlsx", "xls"],
-            help="Kolom 'Blood Pressure' berformat 'Sistolik/Diastolik' akan otomatis dipecah menjadi Systolic_BP dan Diastolic_BP.",
-        )
+    # Surface any upload error from the previous run (the uploader widget
+    # itself is visually hidden, so errors must be shown outside it).
+    if st.session_state.upload_error:
+        err_col, dismiss_col = st.columns([6, 1], vertical_alignment="center")
+        with err_col:
+            st.error(st.session_state.upload_error)
+        with dismiss_col:
+            if st.button("Tutup", key="dismiss_upload_error", use_container_width=True):
+                st.session_state.upload_error = None
+                st.rerun()
 
-    with col_btn:
-        load_default = st.button(
-            "Muat Dataset Pasien Jantung",
-            type="primary",
-            use_container_width=True,
-            help="Memuat dataset bawaan heart_attack_prediction_dataset.csv (8.763 pasien).",
-        )
+    with st.container(key="hero_row"):
+        col_hero, col_card = st.columns([1, 1], gap="large")
+        with col_hero:
+            st.markdown(
+                """
+                <div class="hero-badge">ANALISIS STATISTIKA TERAPAN</div>
+                <h1 class="hero-title">Analisis faktor<br>risiko. Berbasis<br>data.</h1>
+                <p class="hero-subtitle">Unggah dataset pasien untuk memulai analisis.</p>
+                <p class="hero-desc">Sistem Analisis Empiris Faktor Risiko Serangan Jantung Berbasis Statistika Terapan (Non-Machine Learning).</p>
+                """,
+                unsafe_allow_html=True,
+            )
 
+        with col_card:
+            # Floating info callout - anchored to the upload card (top-right
+            # overlap, as in the reference) and auto-dismisses after ~14s.
+            st.markdown(
+                """
+                <div class="info-callout">
+                    <div class="info-icon">i</div>
+                    <div class="info-text">
+                        Silakan unggah dataset pasien (.csv/.xlsx) atau klik <b>Muat Dataset Pasien Jantung</b> untuk memulai.
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            with st.container(key="upload_card"):
+                st.markdown(
+                    """
+                    <div class="dropzone-container">
+                        <div class="upload-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="17 8 12 3 7 8"></polyline>
+                                <line x1="12" y1="3" x2="12" y2="15"></line>
+                            </svg>
+                        </div>
+                        <div class="dropzone-title">Pilih file dataset</div>
+                        <div class="dropzone-sub">Drag &amp; drop file di sini</div>
+                        <div class="format-pills">
+                            <span class="pill">CSV</span>
+                            <span class="pill">XLSX</span>
+                            <span class="pill">XLS</span>
+                        </div>
+                        <div class="dropzone-note">Maks. 200MB per file</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+                # The real Streamlit uploader is laid invisibly over the
+                # custom dropzone above, so drag/drop and click still work.
+                # Its key is versioned so a failed read can reset it cleanly.
+                uploader_version = st.session_state.uploader_version
+                uploaded_file = st.file_uploader(
+                    "Unggah Dataset",
+                    type=["csv", "xlsx", "xls"],
+                    label_visibility="collapsed",
+                    max_upload_size=200,
+                    key=f"dataset_uploader_{uploader_version}",
+                )
+
+                load_default = st.button(
+                    "Muat Dataset Pasien Jantung →",
+                    type="primary",
+                    use_container_width=True,
+                    key="load_dataset_btn",
+                )
+
+    # Handling logic (same as before)
     if uploaded_file is not None:
         if st.session_state.dataset_name != f"upload:{uploaded_file.name}:{uploaded_file.size}":
             try:
@@ -202,9 +1611,14 @@ def render_stage_1_upload() -> None:
                 st.session_state.active_module = None
                 st.session_state.analysis_result = None
                 st.session_state.table_page = 1
-                st.success(f"Dataset **{uploaded_file.name}** berhasil dimuat ({len(df):,} baris, {df.shape[1]} kolom).")
+                st.session_state.upload_error = None
+                st.rerun()
             except Exception as exc:
-                st.error(f"Gagal membaca file: {exc}")
+                # The uploader widget is visually hidden, so reset it to
+                # avoid leaving an invisible "selected file" behind.
+                st.session_state.upload_error = f"Gagal membaca file: {exc}"
+                st.session_state.uploader_version += 1
+                st.rerun()
 
     if load_default:
         if not DEFAULT_DATASET_PATH.exists():
@@ -218,17 +1632,77 @@ def render_stage_1_upload() -> None:
                 st.session_state.active_module = None
                 st.session_state.analysis_result = None
                 st.session_state.table_page = 1
-                st.success(
-                    f"Dataset bawaan **heart_attack_prediction_dataset.csv** berhasil dimuat "
-                    f"({len(df):,} pasien, {df.shape[1]} variabel)."
-                )
+                st.rerun()
             except Exception as exc:
                 st.error(f"Gagal memuat dataset bawaan: {exc}")
+
+    render_team_section()
+
+
+@st.cache_data(show_spinner=False)
+def _photo_data_uri(path: str | None, max_width: int = 320) -> str | None:
+    """Return a downsized base64 data URI for a local photo, or None if unavailable."""
+    if not path:
+        return None
+    file_path = Path(path)
+    if not file_path.is_absolute():
+        file_path = Path(__file__).resolve().parent / file_path
+    if not file_path.is_file():
+        return None
+
+    mime = mimetypes.guess_type(file_path.name)[0] or "image/jpeg"
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        image = Image.open(file_path)
+        image = image.convert("RGB")
+        ratio = max_width / float(image.width)
+        if ratio < 1:
+            image = image.resize((max_width, int(image.height * ratio)), Image.LANCZOS)
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=82, optimize=True)
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{encoded}"
+    except Exception:
+        encoded = base64.b64encode(file_path.read_bytes()).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+
+
+def render_team_section() -> None:
+    """'Tentang Kami' band: intro copy + team cards (photo + name + role)."""
+    photos = [_photo_data_uri(member.get("photo")) for member in TEAM_MEMBERS]
+    team_html = "".join(
+        f"""
+        <div class="team-card">
+            <div class="team-photo">{'<img src="' + photo + '" alt="Foto ' + member['name'] + '">' if photo else f'<span class="team-initial">{member["name"][0]}</span>'}</div>
+            <div class="team-body">
+                <div class="team-name">{member["name"]}</div>
+                <div class="team-role">{member["role"]}</div>
+            </div>
+        </div>
+        """
+        for member, photo in zip(TEAM_MEMBERS, photos)
+    )
+
+    st.markdown(
+        f"""
+        <div class="team-section">
+            <div class="team-intro">
+                <div class="team-heading">Tentang Kami</div>
+                <p class="team-text">Kenali dosen pembimbing dan tim developer CardioStat yang berkomitmen menghadirkan solusi analisis data kesehatan yang inovatif.</p>
+            </div>
+            <div class="team-grid">{team_html}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_stage_2_preview(df: pd.DataFrame) -> None:
     st.divider()
-    st.markdown('<span class="stage-badge">Tahap 2 — Pratinjau Tabel Dataset</span>', unsafe_allow_html=True)
+    st.markdown('<span class="hero-badge">Tahap 2 — Pratinjau Tabel Dataset</span>', unsafe_allow_html=True)
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Jumlah Pasien (Baris)", f"{len(df):,}")
@@ -242,7 +1716,12 @@ def render_stage_2_preview(df: pd.DataFrame) -> None:
 
     c4.metric(
         "Auto-Parse Blood Pressure",
-        "Aktif (Systolic & Diastolic)" if st.session_state.bp_parsed else "Tidak Ditemukan",
+        "Aktif" if st.session_state.bp_parsed else "Tidak Aktif",
+        help="Kolom Blood Pressure otomatis dipisah menjadi Systolic_BP dan Diastolic_BP."
+        if st.session_state.bp_parsed
+        else "Kolom Blood Pressure tidak ditemukan pada dataset ini.",
+        delta="Systolic & Diastolic" if st.session_state.bp_parsed else None,
+        delta_color="off",
     )
 
     # Search & pagination controls
@@ -281,20 +1760,22 @@ def render_stage_2_preview(df: pd.DataFrame) -> None:
 
 def render_stage_3_navbar() -> None:
     st.divider()
-    st.markdown('<span class="stage-badge">Tahap 3 — Bilah Pilihan Analisis Horizontal</span>', unsafe_allow_html=True)
+    st.markdown('<span class="hero-badge">Tahap 3 — Bilah Pilihan Analisis Horizontal</span>', unsafe_allow_html=True)
     cols = st.columns(len(ANALYSIS_MODULES))
     for idx, (mod_key, mod_label) in enumerate(ANALYSIS_MODULES):
         is_active = st.session_state.active_module == mod_key
-        if cols[idx].button(
-            mod_label,
-            key=f"nav_{mod_key}",
-            type="primary" if is_active else "secondary",
-            use_container_width=True,
-        ):
-            st.session_state.active_module = mod_key
-            st.session_state.analysis_result = None
-            st.session_state.analysis_module_ran = None
-            st.rerun()
+        with cols[idx]:
+            with st.container(key=f"modnav_{mod_key}"):
+                if st.button(
+                    mod_label,
+                    key=f"nav_{mod_key}",
+                    type="primary" if is_active else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state.active_module = mod_key
+                    st.session_state.analysis_result = None
+                    st.session_state.analysis_module_ran = None
+                    st.rerun()
 
 
 def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> None:
@@ -304,7 +1785,7 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
         return
 
     st.divider()
-    st.markdown('<span class="stage-badge">Tahap 4 — Konfigurasi Variabel Dinamis</span>', unsafe_allow_html=True)
+    st.markdown('<span class="hero-badge">Tahap 4 — Konfigurasi Variabel Dinamis</span>', unsafe_allow_html=True)
 
     info = MODULE_INFO[mod]
     st.subheader(info["title"])
@@ -320,7 +1801,7 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
     two_cols = col_meta["two_group"]
     multi_cols = col_meta["multi_group"]
 
-    with st.container(border=True):
+    with st.container(border=True, key="bordered_config"):
         if mod == "profil":
             c1, c2, c3 = st.columns([1.3, 1.5, 0.8])
             sel_num = c1.selectbox("Pilih Variabel Numerik", num_cols, index=num_cols.index("Cholesterol") if "Cholesterol" in num_cols else 0)
@@ -472,7 +1953,7 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
 
 def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     st.divider()
-    st.markdown('<span class="stage-badge">Tahap 5 — Hasil Uji, Visualisasi & Penjelasan Klinis</span>', unsafe_allow_html=True)
+    st.markdown('<span class="hero-badge">Tahap 5 — Hasil Uji, Visualisasi & Penjelasan Klinis</span>', unsafe_allow_html=True)
 
     st.markdown(f'<div class="clinical-box"><b>Interpretasi Klinis Otomatis:</b><br>{res["narrative"]}</div>', unsafe_allow_html=True)
 
@@ -677,250 +2158,57 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     )
 
 
-def render_dashboard(df: pd.DataFrame) -> None:
-    """Render interactive clinical executive dashboard with global filters, KPIs, and Plotly charts."""
-    st.markdown('<span class="stage-badge">Dashboard Ringkasan Klinis</span>', unsafe_allow_html=True)
+def render_dataset_bar(df: pd.DataFrame) -> None:
+    """Compact toolbar shown after a dataset is loaded, keeping upload accessible."""
+    name = st.session_state.dataset_name or "Dataset pasien"
+    if name.startswith("upload:"):
+        name = name.split(":", 2)[1]
+    elif name.startswith("default:"):
+        name = name.split(":", 1)[1]
 
-    filtered = df.copy()
-    with st.container(border=True):
-        st.markdown("**Filter Interaktif Populasi**")
-        f_cols = st.columns(4)
-
-        if "Continent" in filtered.columns:
-            continents = sorted(filtered["Continent"].dropna().astype(str).unique())
-            sel_cont = f_cols[0].multiselect("Benua (Continent)", continents, default=continents)
-            if sel_cont:
-                filtered = filtered[filtered["Continent"].astype(str).isin(sel_cont)]
-
-        if "Sex" in filtered.columns:
-            sexes = sorted(filtered["Sex"].dropna().astype(str).unique())
-            sel_sex = f_cols[1].multiselect("Jenis Kelamin (Sex)", sexes, default=sexes)
-            if sel_sex:
-                filtered = filtered[filtered["Sex"].astype(str).isin(sel_sex)]
-
-        if "Diet" in filtered.columns:
-            diets = sorted(filtered["Diet"].dropna().astype(str).unique())
-            sel_diet = f_cols[2].multiselect("Pola Diet (Diet)", diets, default=diets)
-            if sel_diet:
-                filtered = filtered[filtered["Diet"].astype(str).isin(sel_diet)]
-
-        if "Age" in filtered.columns:
-            age_num = pd.to_numeric(filtered["Age"], errors="coerce").dropna()
-            if not age_num.empty and float(age_num.min()) < float(age_num.max()):
-                min_a, max_a = int(age_num.min()), int(age_num.max())
-                sel_age = f_cols[3].slider("Rentang Usia (Age)", min_a, max_a, (min_a, max_a))
-                filtered = filtered[pd.to_numeric(filtered["Age"], errors="coerce").between(sel_age[0], sel_age[1])]
-
-    if filtered.empty:
-        st.warning("Tidak ada data pasien yang cocok dengan kombinasi filter saat ini.")
-        return
-
-    st.caption(f"Menampilkan **{len(filtered):,}** dari **{len(df):,}** pasien.")
-
-    # Row 1: KPI Cards
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Total Pasien", f"{len(filtered):,}")
-
-    if "Heart Attack Risk" in filtered.columns:
-        risk_series = pd.to_numeric(filtered["Heart Attack Risk"], errors="coerce").dropna()
-        risk_count = int((risk_series == 1).sum())
-        risk_pct = float(risk_series.mean() * 100) if not risk_series.empty else 0.0
-        k2.metric("Berisiko Serangan Jantung", f"{risk_pct:.2f}%", f"{risk_count:,} pasien", delta_color="off")
-    else:
-        k2.metric("Jumlah Variabel", f"{filtered.shape[1]}")
-
-    if "Cholesterol" in filtered.columns:
-        chol_mean = pd.to_numeric(filtered["Cholesterol"], errors="coerce").mean()
-        k3.metric("Rata-rata Kolesterol", f"{chol_mean:.1f} mg/dL")
-    else:
-        k3.metric("Baris Lengkap", f"{int(filtered.dropna().shape[0]):,}")
-
-    if "Systolic_BP" in filtered.columns and "Diastolic_BP" in filtered.columns:
-        sys_m = pd.to_numeric(filtered["Systolic_BP"], errors="coerce").mean()
-        dia_m = pd.to_numeric(filtered["Diastolic_BP"], errors="coerce").mean()
-        k4.metric("Rata-rata Tekanan Darah", f"{sys_m:.0f}/{dia_m:.0f} mmHg")
-    elif "Age" in filtered.columns:
-        k4.metric("Rata-rata Usia", f"{pd.to_numeric(filtered['Age'], errors='coerce').mean():.1f} thn")
-
-    comorb_parts = []
-    for col_name, label in [("Smoking", "Merokok"), ("Diabetes", "Diabetes"), ("Obesity", "Obesitas")]:
-        if col_name in filtered.columns:
-            pct = pd.to_numeric(filtered[col_name], errors="coerce").mean() * 100
-            comorb_parts.append(f"{label} {pct:.0f}%")
-    if comorb_parts:
-        k5.metric("Faktor Risiko Utama", comorb_parts[0], " | ".join(comorb_parts[1:]), delta_color="off")
-    else:
-        k5.metric("Missing Values", f"{int(filtered.isna().sum().sum()):,}")
-
-    st.divider()
-
-    # Row 2: Profil Risiko & Biomarker
-    r1_left, r1_right = st.columns([1, 1.35])
-    with r1_left:
-        if "Heart Attack Risk" in filtered.columns:
-            risk_counts = (
-                filtered["Heart Attack Risk"]
-                .map({0: "Tidak Berisiko (0)", 1: "Berisiko (1)"})
-                .fillna(filtered["Heart Attack Risk"].astype(str))
-                .value_counts()
-                .reset_index()
-            )
-            risk_counts.columns = ["Status Risiko", "Jumlah"]
-            fig_donut = px.pie(
-                risk_counts,
-                names="Status Risiko",
-                values="Jumlah",
-                hole=0.52,
-                color="Status Risiko",
-                color_discrete_map={"Tidak Berisiko (0)": "#2563eb", "Berisiko (1)": "#991b1b"},
-                title="Proporsi Risiko Serangan Jantung",
-            )
-            fig_donut.update_traces(textinfo="percent+value")
-            st.plotly_chart(fig_donut, use_container_width=True)
-
-    with r1_right:
-        cut_rows = []
-        for param in ["Cholesterol", "Systolic_BP", "BMI"]:
-            if param in filtered.columns and param in CLINICAL_CUTOFFS:
-                cfg = CLINICAL_CUTOFFS[param]
-                s = pd.to_numeric(filtered[param], errors="coerce").dropna()
-                cats = pd.cut(s, bins=cfg["bins"], labels=["Rendah / Normal", "Sedang / Borderline", "Tinggi"])
-                vc = cats.value_counts(sort=False)
-                for cat_name, cnt in vc.items():
-                    cut_rows.append(
-                        {
-                            "Parameter": param,
-                            "Kategori Klinis": str(cat_name),
-                            "Persentase (%)": round(float(cnt / len(s) * 100), 2) if len(s) > 0 else 0.0,
-                        }
-                    )
-        if cut_rows:
-            cut_df = pd.DataFrame(cut_rows)
-            fig_cut = px.bar(
-                cut_df,
-                x="Parameter",
-                y="Persentase (%)",
-                color="Kategori Klinis",
-                barmode="stack",
-                text_auto=".1f",
-                color_discrete_map={
-                    "Rendah / Normal": "#16a34a",
-                    "Sedang / Borderline": "#f59e0b",
-                    "Tinggi": "#991b1b",
-                },
-                title="Profil Kategori Risiko Klinis Biomarker (%)",
-            )
-            st.plotly_chart(fig_cut, use_container_width=True)
-
-    # Row 3: Komparasi Kelompok & Wilayah
-    r2_left, r2_right = st.columns(2)
-    with r2_left:
-        if "Heart Attack Risk" in filtered.columns:
-            dim_opts = [c for c in ["Continent", "Diet", "Sex"] if c in filtered.columns]
-            if dim_opts:
-                sel_dim = st.selectbox("Bandingkan Prevalensi Risiko (%) menurut:", dim_opts, key="dash_dim")
-                grp_risk = (
-                    filtered.assign(_risk=pd.to_numeric(filtered["Heart Attack Risk"], errors="coerce"))
-                    .groupby(sel_dim, dropna=True)["_risk"]
-                    .agg(["mean", "count"])
-                    .reset_index()
-                )
-                grp_risk["Prevalensi (%)"] = np.round(grp_risk["mean"] * 100, 2)
-                fig_grp = px.bar(
-                    grp_risk.sort_values("Prevalensi (%)", ascending=False),
-                    x=sel_dim,
-                    y="Prevalensi (%)",
-                    color="Prevalensi (%)",
-                    text="Prevalensi (%)",
-                    color_continuous_scale="Reds",
-                    title=f"Tingkat Risiko Serangan Jantung menurut {sel_dim}",
-                )
-                fig_grp.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
-                fig_grp.update_yaxes(range=[0, max(5.0, float(grp_risk["Prevalensi (%)"].max()) * 1.2)])
-                st.plotly_chart(fig_grp, use_container_width=True)
-
-    with r2_right:
-        bio_opts = [c for c in ["Cholesterol", "Systolic_BP", "Diastolic_BP", "BMI", "Triglycerides", "Age"] if c in filtered.columns]
-        if bio_opts and "Heart Attack Risk" in filtered.columns:
-            sel_bio = st.selectbox("Bandingkan Sebaran Biomarker:", bio_opts, key="dash_bio")
-            box_df = filtered[[sel_bio, "Heart Attack Risk"]].dropna().copy()
-            box_df["Status Risiko"] = box_df["Heart Attack Risk"].map({0: "Tidak Berisiko (0)", 1: "Berisiko (1)"}).fillna(
-                box_df["Heart Attack Risk"].astype(str)
-            )
-            fig_bio = px.box(
-                box_df,
-                x="Status Risiko",
-                y=sel_bio,
-                color="Status Risiko",
-                color_discrete_map={"Tidak Berisiko (0)": "#2563eb", "Berisiko (1)": "#991b1b"},
-                title=f"Sebaran {sel_bio} berdasarkan Status Risiko",
-            )
-            st.plotly_chart(fig_bio, use_container_width=True)
-
-    # Row 4: Faktor Gaya Hidup & Heatmap Korelasi
-    r3_left, r3_right = st.columns(2)
-    with r3_left:
-        if "Heart Attack Risk" in filtered.columns:
-            factor_cols = [c for c in ["Smoking", "Diabetes", "Obesity", "Family History", "Alcohol Consumption"] if c in filtered.columns]
-            factor_rows = []
-            for fc in factor_cols:
-                tmp = filtered[[fc, "Heart Attack Risk"]].dropna()
-                for val in sorted(tmp[fc].unique()):
-                    sub = tmp[tmp[fc] == val]
-                    pct = float(pd.to_numeric(sub["Heart Attack Risk"], errors="coerce").mean() * 100)
-                    factor_rows.append(
-                        {
-                            "Faktor Risiko": fc,
-                            "Kondisi": "Ya (1)" if val == 1 else ("Tidak (0)" if val == 0 else str(val)),
-                            "Prevalensi Risiko (%)": round(pct, 2),
-                        }
-                    )
-            if factor_rows:
-                fdf = pd.DataFrame(factor_rows)
-                fig_fac = px.bar(
-                    fdf,
-                    y="Faktor Risiko",
-                    x="Prevalensi Risiko (%)",
-                    color="Kondisi",
-                    barmode="group",
-                    orientation="h",
-                    text_auto=".1f",
-                    color_discrete_map={"Ya (1)": "#991b1b", "Tidak (0)": "#64748b"},
-                    title="Prevalensi Serangan Jantung per Faktor Gaya Hidup & Riwayat",
-                )
-                st.plotly_chart(fig_fac, use_container_width=True)
-
-    with r3_right:
-        heat_cols = [
-            c
-            for c in ["Age", "Cholesterol", "Systolic_BP", "Diastolic_BP", "BMI", "Triglycerides", "Stress Level", "Sleep Hours Per Day"]
-            if c in filtered.columns
-        ]
-        if len(heat_cols) >= 2:
-            corr_mat = filtered[heat_cols].apply(pd.to_numeric, errors="coerce").corr()
-            fig_heat = px.imshow(
-                corr_mat,
-                text_auto=".2f",
-                color_continuous_scale="RdBu_r",
-                zmin=-1,
-                zmax=1,
-                title="Heatmap Korelasi Parameter Klinis & Gaya Hidup",
-            )
-            st.plotly_chart(fig_heat, use_container_width=True)
+    info_col, action_col = st.columns([4.2, 1], vertical_alignment="center")
+    with info_col:
+        safe_name = (
+            str(name)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+        st.markdown(
+            f"""
+            <div class="dataset-pill">
+                <span class="dataset-dot"></span>
+                <span><b>Dataset aktif:</b> {safe_name} &nbsp;·&nbsp; {len(df):,} pasien &nbsp;·&nbsp; {df.shape[1]} variabel</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with action_col:
+        if st.button("Ganti Dataset", key="change_dataset_btn", use_container_width=True):
+            st.session_state.df = None
+            st.session_state.dataset_name = None
+            st.session_state.bp_parsed = False
+            st.session_state.active_module = None
+            st.session_state.analysis_result = None
+            st.session_state.analysis_module_ran = None
+            st.session_state.table_page = 1
+            st.rerun()
 
 
 def main() -> None:
     init_session_state()
     render_header()
-    render_stage_1_upload()
 
     df = st.session_state.df
     if df is None:
-        st.info("Silakan unggah dataset pasien (.csv/.xlsx) atau klik **Muat Dataset Pasien Jantung** untuk memulai.")
+        render_stage_1_upload()
         return
+
+    render_dataset_bar(df)
 
     tab_dash, tab_lab = st.tabs(["Dashboard Ringkasan Klinis", "Laboratorium Uji Statistik"])
     with tab_dash:
+        st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
         render_dashboard(df)
     with tab_lab:
         render_stage_2_preview(df)

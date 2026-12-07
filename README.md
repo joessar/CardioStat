@@ -6,13 +6,17 @@ CardioStat Lab adalah aplikasi web interaktif berbasis **Python + Streamlit** un
 
 ---
 
-## Alur Kerja Antarmuka (5-Stage Progressive Workflow)
+## Alur Kerja Antarmuka
 
-1. **Tahap 1 — Panel Unggah Data**: Mendukung unggah file `.csv`, `.xlsx`, `.xls`, atau memuat langsung dataset bawaan (`heart_attack_prediction_dataset.csv`). Kolom `Blood Pressure` berformat `"Sistolik/Diastolik"` (mis. `"158/88"`) otomatis dipecah menjadi dua kolom numerik `Systolic_BP` dan `Diastolic_BP`.
-2. **Tahap 2 — Pratinjau Tabel Dataset**: Kartu ringkasan jumlah pasien, jumlah variabel, prevalensi risiko, status *auto-parse* tekanan darah, serta tabel interaktif dengan fitur pencarian dan paginasi.
-3. **Tahap 3 — Bilah Navigasi Analisis Horizontal**: 6 tombol modul uji statistik tepat di bawah tabel.
-4. **Tahap 4 — Konfigurasi Variabel Dinamis**: Panduan uji (*Kegunaan*, *Kriteria Keputusan*, *Referensi*) serta dropdown kolom yang otomatis memfilter variabel numerik dan kategorik yang valid.
-5. **Tahap 5 — Hasil Uji, Visualisasi & Ekspor**: Kotak narasi klinis otomatis, tabel statistik lengkap, grafik interaktif `Plotly`, dan tombol unduh laporan `.xlsx` multi-sheet.
+Aplikasi dibuka dengan dua tab utama setelah dataset dimuat:
+
+1. **Dashboard Ringkasan Klinis** — panel interaktif berbingkai neo-brutalist (header kuning) berisi filter populasi (benua, jenis kelamin, pola diet, rentang usia), lima kartu KPI, donut proporsi risiko, profil kategori klinis biomarker, prevalensi risiko per benua, sebaran kolesterol per status risiko, prevalensi per faktor gaya hidup, serta heatmap korelasi.
+2. **Laboratorium Uji Statistik** — memuat 5 tahap progresif:
+   1. **Panel Unggah Data**: Mendukung unggah file `.csv`, `.xlsx`, `.xls`, atau memuat langsung dataset bawaan (`heart_attack_prediction_dataset.csv`). Kolom `Blood Pressure` berformat `"Sistolik/Diastolik"` (mis. `"158/88"`) otomatis dipecah menjadi dua kolom numerik `Systolic_BP` dan `Diastolic_BP`.
+   2. **Pratinjau Tabel Dataset**: Kartu ringkasan jumlah pasien, jumlah variabel, prevalensi risiko, status *auto-parse* tekanan darah, serta tabel interaktif dengan fitur pencarian dan paginasi.
+   3. **Bilah Navigasi Analisis Horizontal**: 6 tombol modul uji statistik tepat di bawah tabel.
+   4. **Konfigurasi Variabel Dinamis**: Panduan uji (*Kegunaan*, *Kriteria Keputusan*, *Referensi*) serta dropdown kolom yang otomatis memfilter variabel numerik dan kategorik yang valid.
+   5. **Hasil Uji, Visualisasi & Ekspor**: Kotak narasi klinis otomatis, tabel statistik lengkap, grafik interaktif `Plotly`, dan tombol unduh laporan `.xlsx` multi-sheet.
 
 ---
 
@@ -33,11 +37,13 @@ CardioStat Lab adalah aplikasi web interaktif berbasis **Python + Streamlit** un
 
 ```text
 CardioStat/
-├── app.py                                  # Antarmuka Streamlit 5 tahap & visualisasi Plotly
+├── app.py                                  # Antarmuka Streamlit, gaya neo-brutalist & visualisasi Plotly
+├── dashboard.py                            # Tab Dashboard Ringkasan Klinis (filter, KPI, 6 panel chart)
 ├── stats_engine.py                         # Mesin perhitungan statistik, narasi klinis & ekspor Excel
 ├── requirements.txt                        # Daftar dependensi Python
 ├── data/
-│   └── heart_attack_prediction_dataset.csv # Dataset bawaan (8.763 pasien, 26 variabel asli)
+│   ├── heart_attack_prediction_dataset.csv # Dataset bawaan (8.763 pasien, 26 variabel asli)
+│   └── *.png                               # Foto dosen pembimbing & tim developer ("Tentang Kami")
 └── .gitignore
 ```
 
