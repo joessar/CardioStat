@@ -331,19 +331,32 @@ def run_profile_and_risk(
     detail_cols["Kategori"] = categories.astype(str).values
     detail_df = pd.DataFrame(detail_cols)
 
-    skew_desc = (
-        "cenderung simetris"
-        if abs(skew_val) < 0.5
-        else ("menceng kanan (positif)" if skew_val > 0 else "menceng kiri (negatif)")
-    )
+    if abs(skew_val) < 0.5:
+        skew_text = (
+            f"Sebaran nilainya cenderung simetris (skewness = {skew_val:.3f}), "
+            f"artinya jumlah nilai tinggi dan rendah relatif berimbang."
+        )
+    elif skew_val > 0:
+        skew_text = (
+            f"Sebaran nilainya menceng ke kanan (skewness = {skew_val:.3f}), "
+            f"artinya sebagian besar pasien bernilai rendah, tetapi ada beberapa nilai yang sangat tinggi."
+        )
+    else:
+        skew_text = (
+            f"Sebaran nilainya menceng ke kiri (skewness = {skew_val:.3f}), "
+            "artinya sebagian besar pasien bernilai tinggi, tetapi ada beberapa nilai yang sangat rendah."
+        )
+
     top_cat = cat_df.sort_values("Frekuensi", ascending=False).iloc[0]
     narrative = (
-        f"Parameter **{column}** pada **{n_valid:,}** pasien memiliki rata-rata **{mean_val:.2f}** "
-        f"(95% CI [{ci_low:.2f}, {ci_high:.2f}], SD = **{sd_val:.2f}**), median **{median_val:.2f}** "
-        f"(IQR = **{iqr_val:.2f}**), dengan rentang **{min_val:.2f}** hingga **{max_val:.2f}**. "
-        f"Sebaran data {skew_desc} (skewness = {skew_val:.3f}, excess kurtosis = {kurt_val:.3f}). "
-        f"Berdasarkan metode **{used_method}**, mayoritas pasien berada pada kategori "
-        f"**{top_cat['Kategori Risiko']}** sebanyak **{int(top_cat['Frekuensi']):,} pasien ({top_cat['Persentase (%)']:.2f}%)**."
+        f"Dari **{n_valid:,}** pasien, nilai **{column}** rata-rata **{mean_val:.2f}** "
+        f"dengan simpangan baku (SD) **{sd_val:.2f}**. "
+        f"Dengan tingkat keyakinan 95%, rata-rata populasi berada di antara **{ci_low:.2f}** dan **{ci_high:.2f}**. "
+        f"Nilai tengah (median) **{median_val:.2f}**, dengan separuh nilai berada pada rentang "
+        f"**{iqr_val:.2f}** (IQR); nilai terendah **{min_val:.2f}** dan tertinggi **{max_val:.2f}**. "
+        f"{skew_text} "
+        f"Berdasarkan metode **{used_method}**, kelompok terbesar adalah **{top_cat['Kategori Risiko']}**, "
+        f"yaitu **{int(top_cat['Frekuensi']):,} pasien ({top_cat['Persentase (%)']:.2f}%)**."
     )
 
     return {

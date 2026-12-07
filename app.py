@@ -769,7 +769,7 @@ div.stButton > button:active,
     color: var(--ink) !important;
 }
 
-.clinical-box {
+[class*="st-key-clinical_box"] {
     background-color: var(--card);
     border: 3px solid var(--ink);
     padding: 1.35rem 1.5rem;
@@ -777,6 +777,15 @@ div.stButton > button:active,
     border-radius: 10px;
     margin-bottom: 1.5rem;
     color: var(--ink);
+}
+
+[class*="st-key-clinical_box"] p {
+    margin: 0;
+    line-height: 1.65;
+}
+
+[class*="st-key-clinical_box"] p + p {
+    margin-top: 0.6rem;
 }
 
 [data-testid="stDataFrame"] {    border: 2px solid var(--ink);
@@ -1955,7 +1964,8 @@ def render_stage_5_results(mod: str, res: dict[str, Any]) -> None:
     st.divider()
     st.markdown('<span class="hero-badge">Tahap 5 — Hasil Uji, Visualisasi & Penjelasan Klinis</span>', unsafe_allow_html=True)
 
-    st.markdown(f'<div class="clinical-box"><b>Interpretasi Klinis Otomatis:</b><br>{res["narrative"]}</div>', unsafe_allow_html=True)
+    with st.container(key="clinical_box"):
+        st.markdown(f"**Interpretasi Klinis Otomatis:**\n\n{res['narrative']}")
 
     export_sheets: dict[str, pd.DataFrame] = {
         "Narasi_Klinis": pd.DataFrame([{"Modul": mod, "Interpretasi Klinis": res["narrative"].replace("**", "").replace("*", "")}])
