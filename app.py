@@ -708,6 +708,32 @@ body:has([data-stale="true"]) .full-width-header-wrapper::after {
     100% { transform: translateX(220%); }
 }
 
+/* Mask that hides the scroll jump when returning to Stage 4 -------- */
+[data-testid="stElementContainer"]:has(.cs-scroll-mask) {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    z-index: 99998 !important;
+    /* Never trap clicks if the reveal script fails to run. */
+    pointer-events: none !important;
+}
+
+.cs-scroll-mask {
+    position: fixed;
+    inset: 0;
+    background-color: var(--bg);
+    opacity: 1;
+    /* Safety net: fade out on its own if JS never reveals it. */
+    animation: cs-mask-auto-hide 0.25s ease 3s forwards;
+}
+
+@keyframes cs-mask-auto-hide {
+    to { opacity: 0; }
+}
+
 /* Smooth view & card entrance ------------------------------------- */
 @keyframes cs-fade-up {
     from { opacity: 0; transform: translateY(8px); }
@@ -3445,8 +3471,56 @@ def _cardio_loader(message: str, min_seconds: float = 0.30):
         slot.empty()
 
 
+def _render_scroll_mask() -> None:
+    """Render a full-screen mask that hides the scroll jump on return.
+
+    The mask is shown as the very first element of the returning run, so the
+    browser never paints the transient "top of page" state while the viewport
+    is being scrolled back to the Stage 4 button. ``_trigger_scroll`` (or the
+    CSS safety animation) fades it out once the target is in place.
+    """
+    st.markdown('<div class="cs-scroll-mask" aria-hidden="true"></div>', unsafe_allow_html=True)
+
+
+def _install_scroll_saver() -> None:
+    """Remember the exact scroll offset when the formula button is clicked.
+
+    The value is kept in ``sessionStorage`` so the returning run can put the
+    viewport back exactly where the user left it (instead of approximating via
+    an anchor), and it survives Streamlit's reruns.
+    """
+    components.html(
+        """
+        <script>
+        (function() {
+            var p = window.parent;
+            if (!p || !p.document || p.__csScrollSaverInstalled) return;
+            p.__csScrollSaverInstalled = true;
+            p.document.addEventListener('click', function(e) {
+                var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                if (!btn || btn.innerText.indexOf('Lihat Detail Rumus') === -1) return;
+                var sc = p.document.querySelector('[data-testid="stMain"]')
+                    || p.document.scrollingElement || p.document.documentElement;
+                if (!sc) return;
+                try {
+                    p.sessionStorage.setItem('cs_return_scroll', String(sc.scrollTop));
+                } catch (err) {}
+            }, true);
+        })();
+        </script>
+        """,
+        height=0,
+    )
+
+
 def _trigger_scroll(target: str) -> None:
-    """Scroll the parent Streamlit viewport cleanly to the top or Stage 4 anchor."""
+    """Scroll the parent Streamlit viewport to the top or Stage 4 anchor.
+
+    The repositioning is applied immediately and then re-applied across a few
+    animation frames while the freshly mounted layout settles. When a scroll
+    mask is on screen, it is only faded out after the target is reached, so the
+    user never sees the viewport jump to the top first.
+    """
     nonce = int(st.session_state.get("scroll_nonce", 0))
     components.html(
         f"""
@@ -3470,45 +3544,118 @@ def _trigger_scroll(target: str) -> None:
                 return [...new Set(candidates)];
             }};
 
+            const mask = doc.querySelector('.cs-scroll-mask');
+            const reveal = () => {{
+                if (!mask) return;
+                mask.style.animation = 'none';
+                mask.style.transition = 'opacity 0.22s ease';
+                mask.style.opacity = '0';
+                setTimeout(() => {{
+                    const box = mask.closest('[data-testid="stElementContainer"]');
+                    if (box) box.style.display = 'none';
+                }}, 240);
+            }};
+
             const timers = [];
             let cancelled = false;
             const cancel = () => {{
+                if (cancelled) return;
                 cancelled = true;
                 while (timers.length) clearTimeout(timers.pop());
                 parentWin.removeEventListener("wheel", cancel, true);
                 parentWin.removeEventListener("touchstart", cancel, true);
                 parentWin.removeEventListener("keydown", cancel, true);
+                reveal();
             }};
+
+            const getActiveScroller = () => {{
+                const scrollers = getScrollers();
+                return scrollers.find((el) => el.scrollHeight > el.clientHeight + 5) || scrollers[0] || null;
+            }};
+
+            let savedTop = NaN;
+            try {{
+                savedTop = parseFloat(parentWin.sessionStorage.getItem("cs_return_scroll") || "NaN");
+            }} catch (err) {{
+                savedTop = NaN;
+            }}
+
+            const desiredTop = () => {{
+                if (target === "stage4_anchor") {{
+                    // Prefer the exact scroll offset captured when the formula
+                    // page was opened so we land where the user left off.
+                    if (!isNaN(savedTop)) return savedTop;
+                    const anchor = doc.getElementById("stage4-formula-anchor")
+                        || doc.getElementById("stage4-config-anchor");
+                    if (!anchor || anchor.offsetParent === null) return NaN;
+                    const sc = getActiveScroller();
+                    if (!sc) return NaN;
+                    const rect = anchor.getBoundingClientRect();
+                    return Math.max(0, sc.scrollTop + rect.top - 112);
+                }}
+                return 0;
+            }};
+
+            const applyScroll = () => {{
+                if (cancelled) return false;
+                if (target === "formula_top") {{
+                    getScrollers().forEach((el) => {{ el.scrollTop = 0; }});
+                    parentWin.scrollTo(0, 0);
+                    return true;
+                }}
+                const top = desiredTop();
+                if (isNaN(top)) return false;
+                const sc = getActiveScroller();
+                if (sc) {{
+                    if (Math.abs(sc.scrollTop - top) > 1) sc.scrollTop = top;
+                    // Only count as reached once the layout is tall enough for
+                    // the browser to actually accept the target offset.
+                    return Math.abs(sc.scrollTop - top) < 2;
+                }}
+                parentWin.scrollTo(0, top);
+                return true;
+            }};
+
+            const raf = (fn) => {{
+                if (parentWin.requestAnimationFrame) {{
+                    parentWin.requestAnimationFrame(fn);
+                }} else {{
+                    timers.push(setTimeout(fn, 16));
+                }}
+            }};
+
+            // Re-apply across frames until the freshly mounted layout settles,
+            // then reveal the page at exactly the saved position.
+            const now = () => (parentWin.performance ? parentWin.performance.now() : Date.now());
+            const startedAt = now();
+            let lastTop = NaN;
+            let stable = 0;
+            const tick = () => {{
+                if (cancelled) return;
+                const ok = applyScroll();
+                const sc = getActiveScroller();
+                const top = sc ? sc.scrollTop : 0;
+                if (ok && Math.abs(top - lastTop) < 2) {{
+                    stable += 1;
+                }} else {{
+                    stable = 0;
+                }}
+                lastTop = top;
+                if ((stable >= 5 && now() - startedAt > 400) || now() - startedAt > 2500) {{
+                    cancel();
+                    return;
+                }}
+                raf(tick);
+            }};
+
             parentWin.addEventListener("wheel", cancel, {{ once: true, passive: true, capture: true }});
             parentWin.addEventListener("touchstart", cancel, {{ once: true, passive: true, capture: true }});
             parentWin.addEventListener("keydown", cancel, {{ once: true, passive: true, capture: true }});
 
-            const applyScroll = () => {{
-                if (cancelled) return;
-                const scrollers = getScrollers();
-                if (target === "formula_top") {{
-                    scrollers.forEach((el) => {{ el.scrollTop = 0; }});
-                    parentWin.scrollTo(0, 0);
-                }} else if (target === "stage4_anchor") {{
-                    const anchor = doc.getElementById("stage4-config-anchor");
-                    if (!anchor || anchor.offsetParent === null) return;
-                    const active = scrollers.find((el) => el.scrollHeight > el.clientHeight + 5);
-                    if (active) {{
-                        const rect = anchor.getBoundingClientRect();
-                        const nextTop = Math.max(0, active.scrollTop + rect.top - 112);
-                        active.scrollTop = nextTop;
-                    }} else {{
-                        anchor.scrollIntoView({{ behavior: "instant", block: "start" }});
-                    }}
-                }}
-            }};
-
             applyScroll();
-            if (parentWin.requestAnimationFrame) {{
-                parentWin.requestAnimationFrame(() => applyScroll());
-            }}
-            const delays = target === "formula_top" ? [60, 180, 350] : [90, 220, 420];
-            delays.forEach((ms) => timers.push(setTimeout(applyScroll, ms)));
+            raf(tick);
+            // Safety net: never keep the mask around for more than ~2.8s.
+            timers.push(setTimeout(() => {{ cancel(); }}, 2800));
         }})();
         </script>
         """,
@@ -3518,8 +3665,8 @@ def _trigger_scroll(target: str) -> None:
 
 def _return_from_formula_page() -> None:
     """Return from the dedicated formula page back to the active Stage 4 module."""
-    with _cardio_loader("Kembali ke konfigurasi analisis...", min_seconds=0.30):
-        pass
+    # Transisi ditangani oleh mask di main(): cukup set state lalu rerun.
+    # Mask akan menutupi lompatan scroll sampai tombol Stage 4 tercapai.
     st.session_state.formula_view_module = None
     st.session_state.default_tab = "Laboratorium Uji Statistik"
     st.session_state.tabs_version += 1
@@ -3613,6 +3760,10 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
         )
 
     st.markdown('<div style="height: 12px;"></div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div id="stage4-formula-anchor" style="height: 1px; width: 100%; scroll-margin-top: 112px;"></div>',
+        unsafe_allow_html=True,
+    )
     if st.button("Lihat Detail Rumus & Alasan Penggunaan →", key=f"open_formulas_{mod}", type="primary"):
         with _cardio_loader("Membuka referensi rumus...", min_seconds=0.32):
             pass
@@ -3783,10 +3934,6 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
     res = st.session_state.analysis_result
     if res is not None and st.session_state.analysis_module_ran == mod:
         render_stage_5_results(mod, res)
-
-    if st.session_state.scroll_target == "stage4_anchor":
-        st.session_state.scroll_target = None
-        _trigger_scroll("stage4_anchor")
 
 
 def _render_lab_chart(
@@ -4353,6 +4500,10 @@ def render_dataset_bar(df: pd.DataFrame) -> None:
 
 def main() -> None:
     init_session_state()
+    # Saat kembali dari halaman referensi rumus, tampilkan mask penuh lebih
+    # dulu agar lompatan scroll (atas → tombol) tidak terlihat.
+    if st.session_state.get("scroll_target") == "stage4_anchor":
+        _render_scroll_mask()
     # Placeholder agar badge dapat di-refresh setelah hasil analisis dibuat
     # pada run yang sama (tanpa perlu rerun tambahan).
     header_slot = st.empty()
@@ -4369,6 +4520,8 @@ def main() -> None:
         return
 
     render_dataset_bar(df)
+    # Pasang listener untuk mengingat posisi scroll saat tombol rumus diklik.
+    _install_scroll_saver()
 
     tab_dash, tab_lab = st.tabs(
         [MAIN_TAB_DASHBOARD, MAIN_TAB_LAB],
@@ -4384,6 +4537,13 @@ def main() -> None:
         render_stage_3_navbar()
         col_meta = classify_columns(df)
         render_stage_4_and_5(df, col_meta)
+
+    # Kembali ke Stage 4 setelah menutup halaman referensi rumus: lakukan di
+    # level halaman (bukan di dalam tab) agar selalu tereksekusi dan mask
+    # scroll dapat dilepas tepat setelah posisi tombol tercapai.
+    if st.session_state.get("scroll_target") == "stage4_anchor":
+        st.session_state.scroll_target = None
+        _trigger_scroll("stage4_anchor")
 
     # State dapat berubah selama render (mis. hasil analisis baru dibuat),
     # jadi badge diperbarui di akhir run.
