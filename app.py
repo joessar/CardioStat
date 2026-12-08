@@ -39,6 +39,7 @@ from stats_engine import (
 )
 
 DEFAULT_DATASET_PATH = Path(__file__).parent / "data" / "heart_attack_prediction_dataset.csv"
+TEMPLATE_DATASET_PATH = Path(__file__).parent / "data" / "template_dataset_cardiostat.xlsx"
 ASSETS_DIR = Path(__file__).parent / "assets"
 # Favicon HD: logo.svg (vektor hasil tracing logo.png) dipakai lebih dulu,
 # dengan logo-icon.png sebagai fallback raster untuk page_icon/apple-touch.
@@ -552,7 +553,7 @@ p, li, label, .stMarkdown {
 
 [data-testid="stMarkdownContainer"] p,
 [data-testid="stMarkdownContainer"] li,
-[data-testid="stMarkdownContainer"] span:not(.pill),
+[data-testid="stMarkdownContainer"] span:not(.pill):not([data-testid="stIconMaterial"]),
 [data-testid="stWidgetLabel"],
 [data-testid="stMetricLabel"],
 [data-testid="stMetricValue"] {
@@ -1190,9 +1191,7 @@ body:has(#cs-instant-loader) .cs-scroll-mask .cs-loader-card {
     transition: transform 0.06s ease, box-shadow 0.06s ease !important;
 }
 
-.st-key-upload_card .st-key-load_dataset_btn button p,
-.st-key-upload_card .st-key-load_dataset_btn button span,
-.st-key-upload_card .st-key-load_dataset_btn button div {
+.st-key-upload_card .st-key-load_dataset_btn button p {
     font-family: var(--font-heavy) !important;
     font-weight: 800 !important;
     font-size: 1.2rem !important;
@@ -1212,6 +1211,46 @@ body:has(#cs-instant-loader) .cs-scroll-mask .cs-loader-card {
 }
 
 .st-key-upload_card .st-key-load_dataset_btn button:focus:not(:active) {
+    border-color: var(--ink) !important;
+    color: var(--ink) !important;
+}
+
+.st-key-upload_card .st-key-download_template_btn button {
+    width: 100% !important;
+    min-height: 48px !important;
+    height: 48px !important;
+    background-color: #FFFFFF !important;
+    color: var(--ink) !important;
+    border: 3px solid var(--ink) !important;
+    border-radius: 8px !important;
+    box-shadow: 4px 4px 0 var(--ink) !important;
+    font-family: var(--font-heavy) !important;
+    font-weight: 700 !important;
+    font-size: 0.98rem !important;
+    letter-spacing: -0.01em !important;
+    transition: transform 0.06s ease, box-shadow 0.06s ease !important;
+}
+
+.st-key-upload_card .st-key-download_template_btn button p {
+    font-family: var(--font-heavy) !important;
+    font-weight: 700 !important;
+    font-size: 0.98rem !important;
+    color: var(--ink) !important;
+    margin: 0 !important;
+}
+
+.st-key-upload_card .st-key-download_template_btn button:hover {
+    transform: translate(-2px, -2px) !important;
+    box-shadow: 6px 6px 0 var(--ink) !important;
+    background-color: var(--bg) !important;
+}
+
+.st-key-upload_card .st-key-download_template_btn button:active {
+    transform: translate(2px, 2px) !important;
+    box-shadow: 1px 1px 0 var(--ink) !important;
+}
+
+.st-key-upload_card .st-key-download_template_btn button:focus:not(:active) {
     border-color: var(--ink) !important;
     color: var(--ink) !important;
 }
@@ -1763,7 +1802,7 @@ div.stButton > button:active,
 
 [data-testid="stAlert"] [data-testid="stAlertContainer"] p,
 [data-testid="stAlert"] [data-testid="stAlertContainer"] div,
-[data-testid="stAlert"] [data-testid="stAlertContainer"] span {
+[data-testid="stAlert"] [data-testid="stAlertContainer"] span:not([data-testid="stIconMaterial"]) {
     color: var(--ink) !important;
     font-family: var(--font-body) !important;
     font-weight: 500 !important;
@@ -2915,10 +2954,20 @@ hr {
         white-space: nowrap !important;
     }
 
-    .st-key-upload_card .st-key-load_dataset_btn button p,
-    .st-key-upload_card .st-key-load_dataset_btn button span,
-    .st-key-upload_card .st-key-load_dataset_btn button div {
+    .st-key-upload_card .st-key-load_dataset_btn button p {
         font-size: 0.95rem !important;
+        white-space: nowrap !important;
+    }
+
+    .st-key-upload_card .st-key-download_template_btn button {
+        height: 46px !important;
+        min-height: 46px !important;
+        font-size: 0.9rem !important;
+        white-space: nowrap !important;
+    }
+
+    .st-key-upload_card .st-key-download_template_btn button p {
+        font-size: 0.9rem !important;
         white-space: nowrap !important;
     }
 
@@ -3172,6 +3221,11 @@ def _load_default_dataset() -> None:
         st.session_state.loader_done_nonce += 1
 
 
+@st.cache_data(show_spinner=False)
+def _load_template_bytes(path: str) -> bytes:
+    return Path(path).read_bytes()
+
+
 def render_stage_1_upload() -> None:
     st.markdown('<div class="bg-deco-circle" aria-hidden="true"></div>', unsafe_allow_html=True)
 
@@ -3256,10 +3310,23 @@ def render_stage_1_upload() -> None:
                 st.button(
                     "Muat Dataset Pasien Jantung →",
                     type="primary",
-                    use_container_width=True,
+                    width="stretch",
                     key="load_dataset_btn",
                     on_click=_load_default_dataset,
                 )
+
+                if TEMPLATE_DATASET_PATH.is_file():
+                    st.download_button(
+                        label="Unduh Template Dataset (.xlsx)",
+                        data=_load_template_bytes(str(TEMPLATE_DATASET_PATH)),
+                        file_name="template_dataset_cardiostat.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="secondary",
+                        icon=":material/download:",
+                        on_click="ignore",
+                        width="stretch",
+                        key="download_template_btn",
+                    )
 
     # Handling logic for uploaded file (drag/drop or file picker)
     if uploaded_file is not None:
