@@ -413,10 +413,13 @@ st.set_page_config(
 _inject_favicon()
 
 st.markdown(
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&display=swap">',
+    unsafe_allow_html=True,
+)
+
+st.markdown(
     """
     <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&display=swap');
-
 :root {
     --bg: #F8F8EE;
     --yellow: #FFD928;
@@ -3118,6 +3121,8 @@ def render_header(target: Any | None = None) -> None:
     renderer = target if target is not None else st
     brand_mark = (
         f'<img class="brand-mark" src="{_favicon_data_uri(FAVICON_SVG)}" '
+        'width="38" height="38" '
+        'style="max-width:38px;max-height:38px;object-fit:contain;" '
         'alt="Logo CardioStat">'
         if FAVICON_SVG.exists()
         else ""
@@ -3276,7 +3281,7 @@ def render_stage_1_upload() -> None:
                     """
                     <div class="dropzone-container">
                         <div class="upload-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <svg width="62" height="62" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                                 <polyline points="17 8 12 3 7 8"></polyline>
                                 <line x1="12" y1="3" x2="12" y2="15"></line>
@@ -3413,7 +3418,7 @@ def render_team_section() -> None:
         <div class="team-lightbox" role="dialog" aria-label="Foto {name}">
             <label class="team-lightbox-backdrop" for="{toggle_id}" aria-label="Tutup foto"></label>
             <figure class="team-lightbox-figure">
-                <img src="{photo}" alt="Foto {name}">
+                <img src="{photo}" loading="lazy" alt="Foto {name}">
                 <figcaption class="team-lightbox-caption">{name} · {role}</figcaption>
             </figure>
             <label class="team-lightbox-close" for="{toggle_id}" aria-label="Tutup foto">✕</label>
@@ -3422,7 +3427,7 @@ def render_team_section() -> None:
             )
             photo_html = (
                 f'<label class="team-photo" for="{toggle_id}" title="Klik untuk memperbesar">'
-                f'<img src="{thumb or photo}" alt="Foto {name}">'
+                f'<img src="{thumb or photo}" width="72" height="72" alt="Foto {name}">'
                 '<span class="team-photo-zoom" aria-hidden="true">⤢</span>'
                 "</label>"
             )
@@ -3586,7 +3591,7 @@ def _loader_card_html(message: str) -> str:
     return (
         '<div class="cs-loader-card">'
         '<div class="cs-loader-ecg" aria-hidden="true">'
-        '<svg viewBox="0 0 124 36">'
+        '<svg width="124" height="36" viewBox="0 0 124 36">'
         '<polyline class="cs-ecg-track" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>'
         '<polyline class="cs-ecg-pulse" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>'
         "</svg>"
@@ -3702,7 +3707,7 @@ def _install_transition_bridge(target: Any | None = None, view_mode: str = "main
                 overlay.innerHTML =
                     '<div class="cs-loader-card">' +
                     '  <div class="cs-loader-ecg" aria-hidden="true">' +
-                    '    <svg viewBox="0 0 124 36">' +
+                    '    <svg width="124" height="36" viewBox="0 0 124 36">' +
                     '      <polyline class="cs-ecg-track" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>' +
                     '      <polyline class="cs-ecg-pulse" points="2,20 26,20 34,20 40,8 47,30 55,4 63,26 69,20 96,20 103,14 110,20 122,20"></polyline>' +
                     '    </svg>' +
