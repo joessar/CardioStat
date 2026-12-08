@@ -355,7 +355,12 @@ def biomarker_distribution(df: pd.DataFrame) -> pd.DataFrame:
         series = _num(df[param]).dropna()
         if series.empty:
             continue
-        cats = pd.cut(series, bins=cfg["bins"], labels=CAT_ORDER)
+        cats = pd.cut(
+            series,
+            bins=cfg["bins"],
+            labels=CAT_ORDER,
+            right=cfg.get("right", True),
+        )
         vc = cats.value_counts(sort=False)
         for cat, cnt in vc.items():
             rows.append(
