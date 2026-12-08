@@ -4051,6 +4051,21 @@ def render_stage_4_and_5(df: pd.DataFrame, col_meta: dict[str, list[str]]) -> No
     two_cols = col_meta["two_group"]
     multi_cols = col_meta["multi_group"]
 
+    # Cegah selectbox kosong / KeyError ketika dataset tidak punya variabel
+    # yang dibutuhkan oleh modul (mis. unggahan berisi kolom teks saja).
+    if mod in {"profil", "asumsi", "komparasi_2", "komparasi_multi"} and not num_cols:
+        st.warning(
+            "Dataset ini tidak memiliki kolom numerik yang valid. "
+            "Unggah dataset dengan minimal satu variabel numerik untuk menjalankan uji ini."
+        )
+        return
+    if mod == "korelasi_regresi" and not num_cols and not two_cols:
+        st.warning(
+            "Dataset ini tidak memiliki kolom numerik atau biner yang dapat dianalisis. "
+            "Unggah dataset dengan variabel numerik untuk korelasi/regresi."
+        )
+        return
+
     with st.container(border=True, key="bordered_config"):
         if mod == "profil":
             c1, c2, c3 = st.columns([1.3, 1.5, 0.8])

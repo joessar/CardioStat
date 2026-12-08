@@ -59,33 +59,39 @@ from statsmodels.stats.outliers_influence import variance_inflation_factor
 # [RUMUS 1.4a] PAK Acuan Klinis Medis (AHA / WHO / NCEP)
 CLINICAL_CUTOFFS: dict[str, dict[str, Any]] = {
     "Cholesterol": {
-        "bins": [-np.inf, 200, 239, np.inf],
+        "bins": [-np.inf, 200, 240, np.inf],
         "labels": ["Rendah / Normal (<200)", "Sedang / Borderline (200-239)", "Tinggi (>=240)"],
+        "right": False,
         "note": "Acuan klinis AHA/NCEP ATP III (mg/dL).",
     },
     "Systolic_BP": {
-        "bins": [-np.inf, 119, 139, np.inf],
+        "bins": [-np.inf, 120, 140, np.inf],
         "labels": ["Rendah / Normal (<120)", "Sedang / Pra-hipertensi (120-139)", "Tinggi / Hipertensi (>=140)"],
+        "right": False,
         "note": "Acuan tekanan darah sistolik klinis (mmHg).",
     },
     "Diastolic_BP": {
-        "bins": [-np.inf, 79, 89, np.inf],
+        "bins": [-np.inf, 80, 90, np.inf],
         "labels": ["Rendah / Normal (<80)", "Sedang / Pra-hipertensi (80-89)", "Tinggi / Hipertensi (>=90)"],
+        "right": False,
         "note": "Acuan tekanan darah diastolik klinis (mmHg).",
     },
     "BMI": {
-        "bins": [-np.inf, 24.99, 29.99, np.inf],
+        "bins": [-np.inf, 25, 30, np.inf],
         "labels": ["Rendah / Normal (<25)", "Sedang / Overweight (25-29.9)", "Tinggi / Obesitas (>=30)"],
+        "right": False,
         "note": "Acuan klasifikasi BMI WHO (kg/m^2).",
     },
     "Triglycerides": {
-        "bins": [-np.inf, 149, 199, np.inf],
+        "bins": [-np.inf, 150, 200, np.inf],
         "labels": ["Rendah / Normal (<150)", "Sedang / Borderline (150-199)", "Tinggi (>=200)"],
+        "right": False,
         "note": "Acuan kadar trigliserida klinis (mg/dL).",
     },
     "Heart Rate": {
         "bins": [-np.inf, 59, 100, np.inf],
         "labels": ["Rendah / Bradikardia (<60)", "Sedang / Normal (60-100)", "Tinggi / Takikardia (>100)"],
+        "right": True,
         "note": "Acuan detak jantung istirahat (bpm).",
     },
 }
@@ -129,7 +135,15 @@ def load_dataset(file_obj_or_path: Any, filename: str | None = None) -> tuple[pd
     if name.endswith(".csv"):
         df = pd.read_csv(file_obj_or_path)
     elif name.endswith((".xlsx", ".xls")):
-        df = pd.read_excel(file_obj_or_path)
+        try:
+            df = pd.read_excel(file_obj_or_path)
+        except ImportError as exc:
+            if name.endswith(".xls"):
+                raise ValueError(
+                    "Format .xls membutuhkan paket 'xlrd'. "
+                    "Instal dengan: pip install 'xlrd>=2.0.1'."
+                ) from exc
+            raise
     else:
         raise ValueError("Format file tidak didukung. Gunakan file .csv, .xlsx, atau .xls.")
     return preprocess_blood_pressure(df)
@@ -142,7 +156,18 @@ def classify_columns(df: pd.DataFrame) -> dict[str, list[str]]:
     two_group_cols: list[str] = []
     multi_group_cols: list[str] = []
 
+    # Setelah "Blood Pressure" dipecah, kolom mentahnya tidak lagi layak
+    # dijadikan variabel kategorik/kelompok (bisa memiliki ribuan kategori).
+    bp_is_split = (
+        "Blood Pressure" in df.columns
+        and "Systolic_BP" in df.columns
+        and "Diastolic_BP" in df.columns
+    )
+
     for col in df.columns:
+        if col == "Blood Pressure" and bp_is_split:
+            continue
+
         series = df[col].dropna()
         if series.empty:
             continue
@@ -150,7 +175,9 @@ def classify_columns(df: pd.DataFrame) -> dict[str, list[str]]:
         n_unique = series.nunique()
         is_num = pd.api.types.is_numeric_dtype(series)
 
-        if not is_num and n_unique > max(30, int(0.5 * len(series))):
+        # Teks dengan kardinalitas tinggi (ID, tanggal, free-text) tidak layak
+        # dijadikan variabel kategorik/kelompok.
+        if not is_num and n_unique > 30:
             continue
         if col.lower() in {"patient id", "patient_id", "id"}:
             continue
@@ -341,7 +368,12 @@ def run_profile_and_risk(
         categories = pd.cut(series, bins=cuts, labels=labels, right=False, include_lowest=True)
     elif "Acuan Klinis" in method and column in CLINICAL_CUTOFFS and k_categories == 3:
         cfg = CLINICAL_CUTOFFS[column]
-        categories = pd.cut(series, bins=cfg["bins"], labels=cfg["labels"], right=True)
+        categories = pd.cut(
+            series,
+            bins=cfg["bins"],
+            labels=cfg["labels"],
+            right=cfg.get("right", True),
+        )
         criteria_list = cfg["labels"]
         cutoff_note = cfg["note"]
     else:
@@ -868,13 +900,30 @@ def run_correlation(df: pd.DataFrame, columns: list[str], method: str = "Pearson
 # =============================================================================
 def run_multiple_regression(df: pd.DataFrame, target_col: str, predictor_cols: list[str]) -> dict[str, Any]:
     """Run OLS multiple linear regression with Std_Beta, RMSE, Residual_SD, residual stats, and VIF."""
-    predictors = [c for c in predictor_cols if c != target_col]
+    # Hilangkan duplikat sambil mempertahankan urutan pilihan pengguna.
+    predictors = list(dict.fromkeys(c for c in predictor_cols if c != target_col))
     if not predictors:
         raise ValueError("Pilih minimal 1 variabel prediktor yang berbeda dari variabel target.")
 
-    reg_df = df[[target_col] + predictors].apply(pd.to_numeric, errors="coerce").dropna()
+    reg_df = (
+        df[[target_col] + predictors]
+        .apply(pd.to_numeric, errors="coerce")
+        .replace([np.inf, -np.inf], np.nan)
+        .dropna()
+    )
     if len(reg_df) <= len(predictors) + 2:
         raise ValueError("Jumlah observasi tidak mencukupi untuk pemodelan regresi.")
+
+    # Prediktor/target konstan membuat standardisasi dan VIF tidak terdefinisi
+    # (sebelumnya berujung pada error "exog contains inf or nans").
+    if reg_df[target_col].nunique() <= 1:
+        raise ValueError(f"Variabel target '{target_col}' tidak memiliki variasi (konstan).")
+    constant_predictors = [c for c in predictors if reg_df[c].nunique() <= 1]
+    if constant_predictors:
+        raise ValueError(
+            "Prediktor berikut tidak memiliki variasi (konstan) sehingga tidak dapat "
+            f"diregresikan: {', '.join(constant_predictors)}."
+        )
 
     # [RUMUS 6.2] Model Regresi Linear Berganda (OLS) & R^2 / Adjusted R^2
     y = reg_df[target_col]
@@ -888,18 +937,27 @@ def run_multiple_regression(df: pd.DataFrame, target_col: str, predictor_cols: l
 
     # [RUMUS 6.3] VIF_j = 1 / (1 - R_j^2) untuk mendeteksi multikolinearitas antar prediktor
     conf = model.conf_int()
-    vifs = []
+    vifs: list[Any] = []
     if len(predictors) >= 2:
         X_vals = X.values
         for idx in range(1, X_vals.shape[1]):
-            vifs.append(round(float(variance_inflation_factor(X_vals, idx)), 3))
+            try:
+                vif = float(variance_inflation_factor(X_vals, idx))
+            except Exception:
+                vif = float("nan")
+            # VIF tak hingga/NaN menandakan kolinearitas sempurna; jangan
+            # sampai nilai non-finite merusak tabel maupun ekspor Excel.
+            vifs.append(round(vif, 3) if np.isfinite(vif) else "∞")
     else:
         vifs = [1.0]
 
     coef_rows = []
     for idx, name in enumerate(model.params.index):
         vif_val = "-" if name == "const" else vifs[idx - 1]
-        std_beta = "-" if name == "const" else round(float(z_model.params[name]), 4)
+        std_beta: Any = "-"
+        if name != "const":
+            sb = float(z_model.params[name])
+            std_beta = round(sb, 4) if np.isfinite(sb) else "N/A"
         coef_rows.append(
             {
                 "Variabel": "Intercept (Konstanta)" if name == "const" else name,
