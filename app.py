@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from scipy import stats as scipy_stats
 import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
@@ -26,8 +27,10 @@ import stats_engine
 importlib.reload(stats_engine)
 from dashboard import ICONS, render_dashboard
 from stats_engine import (
+    CLINICAL_CUTOFFS,
     classify_columns,
     export_results_to_excel,
+    format_p_value,
     load_dataset,
     run_assumption_tests,
     run_chi_square_association,
@@ -136,6 +139,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("s", "Simpangan baku sampel (pembagi n − 1 / koreksi Bessel)"),
             ],
             "reason": "Mengukur pusat dan sebaran parameter klinis pasien (misalnya kolesterol atau tekanan darah). Pembagi n − 1 digunakan karena perhitungan berasal dari data sampel, bukan keseluruhan populasi, sehingga menghasilkan estimasi varians yang tidak bias.",
+            "steps": [
+                "Bersihkan data dari nilai kosong (`NaN`) pada kolom numerik sehingga tersisa `n` observasi valid.",
+                "Jumlahkan seluruh nilai `xᵢ`, lalu bagi dengan `n` untuk memperoleh rata-rata sampel `x̄`.",
+                "Hitung selisih kuadrat `(xᵢ − x̄)²` untuk setiap pasien, lalu jumlahkan seluruhnya.",
+                "Bagi hasil penjumlahan kuadrat dengan `n − 1` (koreksi Bessel) lalu akarkan untuk memperoleh simpangan baku `s`.",
+            ],
         },
         # [RUMUS 1.2] -> stats_engine.py (run_profile_and_risk)
         {
@@ -148,6 +157,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("CI₉₅%", "Interval kepercayaan 95% bagi rata-rata populasi"),
             ],
             "reason": "Rata-rata sampel saja belum menggambarkan ketidakpastian estimasi. SE dan CI 95% menunjukkan rentang nilai di mana rata-rata populasi pasien yang sebenarnya kemungkinan besar berada dengan tingkat kepercayaan 95%.",
+            "steps": [
+                "Ambil nilai simpangan baku sampel `s` dan jumlah data valid `n` dari tahap sebelumnya.",
+                "Hitung galat baku `SE = s / √n`.",
+                "Tentukan nilai kritis distribusi-t `t₀.₀₂₅, ₙ₋₁` dengan derajat bebas `df = n − 1` pada taraf signifikansi dua arah 5%.",
+                "Hitung batas bawah `x̄ − t · SE` dan batas atas `x̄ + t · SE` untuk memperoleh rentang kepercayaan 95%.",
+            ],
         },
         # [RUMUS 1.3] -> stats_engine.py (run_profile_and_risk & _build_frequency_table)
         {
@@ -160,6 +175,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("n", "Jumlah observasi pasien valid"),
             ],
             "reason": "CV(%) berguna untuk membandingkan tingkat heterogenitas antar biomarker yang satuannya berbeda (misalnya Kolesterol dalam mg/dL vs BMI dalam kg/m²). Aturan Sturges menentukan jumlah kelas interval yang proporsional terhadap ukuran sampel n agar histogram dan tabel frekuensi tidak terlalu padat atau renggang.",
+            "steps": [
+                "Bagi simpangan baku `s` dengan rata-rata `x̄`, lalu kalikan `100%` untuk mendapatkan `CV(%)`.",
+                "Hitung `log₂(n) + 1` dari jumlah observasi valid `n`.",
+                "Bulatkan ke atas (`ceil`) untuk memperoleh jumlah kelas interval `k` (Aturan Sturges).",
+                "Bagi rentang `(Xₘₐₓ − Xₘᵢₙ)` dengan `k` untuk membentuk lebar kelas interval histogram dan tabel frekuensi.",
+            ],
         },
         # [RUMUS 1.4] -> stats_engine.py (CLINICAL_CUTOFFS, _pan_scheme & run_profile_and_risk)
         {
@@ -172,6 +193,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("Xₘᵢₙ, Xₘₐₓ", "Skor minimum dan maksimum teoretis parameter"),
             ],
             "reason": "**PAK Acuan Klinis** dipakai untuk parameter berstandar medis baku (AHA/WHO/NCEP) karena ambang risikonya berlaku universal. **PAK Skor Ideal** (Mᵢ, SDᵢ) dipakai saat evaluasi mengacu pada batas skala instrumen teoretis. **PAN** (x̄ ± s) dipakai sebagai norma relatif kelompok saat belum ada ambang klinis tetap.",
+            "steps": [
+                "Jika memilih **PAK Acuan Klinis** dan kolom memiliki standar medis (AHA/WHO/NCEP), kelompokkan pasien langsung dengan ambang batas klinis tetap.",
+                "Jika memilih **PAK Skor Ideal**, tentukan `Xₘᵢₙ` dan `Xₘₐₓ` teoretis, lalu hitung `Mᵢ = (Xₘᵢₙ + Xₘₐₓ)/2` dan `SDᵢ = (Xₘₐₓ − Xₘᵢₙ)/6`.",
+                "Jika memakai **PAN Empiris** (3 kategori), tentukan batas bawah `x̄ − s` dan batas atas `x̄ + s` dari data sampel.",
+                "Hitung frekuensi dan persentase pasien pada setiap kategori risiko (Rendah, Sedang, Tinggi).",
+            ],
         },
     ],
     "asumsi": [
@@ -186,6 +213,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("x̄", "Rata-rata sampel"),
             ],
             "reason": "Shapiro–Wilk dipilih karena memiliki daya uji (statistical power) paling tinggi dibanding uji Kolmogorov–Smirnov untuk mendeteksi penyimpangan distribusi normal. Jika jumlah baris melebihi 5.000, sistem otomatis mengambil 5.000 sampel acak karena batas keandalan komputasi p-value Shapiro–Wilk adalah n ≤ 5.000.",
+            "steps": [
+                "Jika total data valid `> 5.000`, ambil `5.000` sampel acak (`random_state=42`); jika tidak, gunakan seluruh data.",
+                "Urutkan nilai sampel dari terkecil hingga terbesar menjadi statistik urutan `x₍₁₎ ≤ x₍₂₎ ≤ ... ≤ x₍ₙ₎`.",
+                "Kalikan setiap `x₍ᵢ₎` dengan bobot teoretis normal `aᵢ`, jumlahkan dan kuadratkan sebagai pembilang, lalu bagi dengan jumlah kuadrat deviasi `Σ(xᵢ − x̄)²` untuk mendapat nilai `W`.",
+                "Bandingkan `p-value` terhadap `α = 0.05`: jika `p ≥ 0.05`, data konsisten dengan distribusi normal; jika `p < 0.05`, data tidak normal.",
+            ],
         },
         # [RUMUS 2.2] -> stats_engine.py (run_assumption_tests)
         {
@@ -199,6 +232,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("nᵢ", "Jumlah pasien pada kelompok ke-i"),
             ],
             "reason": "Menguji apakah keragaman (varians) antar kelompok pasien setara sebelum menjalankan uji parametrik. Varian Levene berbasis **median** (Brown–Forsythe) digunakan sebagai standar karena jauh lebih tahan (robust) terhadap data klinis yang miring atau mengandung nilai ekstrem dibanding uji Bartlett maupun Levene berbasis mean.",
+            "steps": [
+                "Hitung median `X̃ᵢ` pada masing-masing kelompok pasien (`k` kelompok).",
+                "Transformasi setiap nilai `Xᵢⱼ` menjadi jarak absolut terhadap median kelompoknya: `Zᵢⱼ = |Xᵢⱼ − X̃ᵢ|`.",
+                "Hitung rata-rata jarak absolut per kelompok `Z̄ᵢ·` dan rata-rata global `Z̄··`, lalu terapkan rasio F antar/dalam kelompok pada nilai `Zᵢⱼ`.",
+                "Periksa `p-value` (`df1 = k − 1`, `df2 = N − k`): jika `p ≥ 0.05`, varians homogen; jika `p < 0.05`, varians tidak homogen.",
+            ],
         },
     ],
     "komparasi_2": [
@@ -214,6 +253,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("n₁, n₂", "Jumlah pasien pada kelompok 1 dan kelompok 2"),
             ],
             "reason": "Digunakan untuk menguji perbedaan rata-rata dua kelompok pasien independen (mis. Berisiko vs Tidak Berisiko). Sistem memilih **Student t-test** jika uji Levene homogen (p ≥ 0.05), dan otomatis beralih ke **Welch t-test** jika varians tidak homogen agar tingkat kesalahan tipe I tetap terkendali.",
+            "steps": [
+                "Pisahkan data numerik menjadi dua kelompok (`n₁`, `x̄₁`, `s₁` dan `n₂`, `x̄₂`, `s₂`).",
+                "Jalankan uji Levene berbasis median: jika `p ≥ 0.05` gunakan **Student t-test** (dengan `sₚ`), jika `p < 0.05` gunakan **Welch t-test**.",
+                "Hitung selisih rata-rata `(x̄₁ − x̄₂)` dibagi standard error selisih rata-rata untuk mendapat nilai `t`.",
+                "Evaluasi `p-value` terhadap `α = 0.05` serta rentang **95% CI** selisih rata-rata (signifikan jika `p < 0.05`).",
+            ],
         },
         # [RUMUS 3.2] -> stats_engine.py (run_two_group_comparison)
         {
@@ -226,6 +271,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("U₁", "Statistik uji yang dikembalikan fungsi mannwhitneyu untuk kelompok 1 (U₁ + U₂ = n₁n₂)"),
             ],
             "reason": "Data biomarker klinis sering tidak berdistribusi normal atau memiliki pencilan (outlier). Karena bekerja pada **peringkat data** alih-alih nilai mentah, Mann–Whitney U memberikan hasil perbandingan yang valid dan tidak terdistorsi oleh pencilan.",
+            "steps": [
+                "Gabungkan seluruh observasi kelompok 1 dan kelompok 2 (`n₁ + n₂`), lalu urutkan dari nilai terkecil hingga terbesar.",
+                "Beri peringkat `1` sampai `n₁ + n₂` pada seluruh data (nilai kembar mendapat rata-rata peringkat).",
+                "Jumlahkan seluruh peringkat milik kelompok 1 untuk memperoleh `R₁`, lalu hitung `U₁ = R₁ − n₁(n₁ + 1)/2` dan `U₂ = n₁n₂ − U₁`.",
+                "Uji signifikansi dua arah berdasarkan distribusi `U` (pendekatan normal pada sampel besar) terhadap `α = 0.05`.",
+            ],
         },
         # [RUMUS 3.3] -> stats_engine.py (run_two_group_comparison)
         {
@@ -238,6 +289,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("sₚ", "Simpangan baku gabungan kedua kelompok"),
             ],
             "reason": "Pada dataset klinis berjumlah ribuan pasien, perbedaan yang sangat kecil sekalipun bisa menghasilkan p < 0.05. **Cohen's d** dan **r_rb** mengukur seberapa besar perbedaan tersebut secara klinis/praktis, bukan sekadar signifikan secara statistik.",
+            "steps": [
+                "Untuk **Cohen's d**, bagi selisih rata-rata `(x̄₁ − x̄₂)` dengan simpangan baku gabungan `sₚ`.",
+                "Interpretasikan `|d|`: `< 0.2` sangat kecil, `0.2–0.5` kecil, `0.5–0.8` sedang, `≥ 0.8` besar.",
+                "Untuk **Rank-Biserial (`r_rb`)**, substitusikan nilai `U₁` dari Mann–Whitney U ke rumus `1 − 2U₁ / (n₁n₂)`.",
+                "Gunakan besar efek ini untuk menilai apakah perbedaan antar kelompok bermakna secara klinis.",
+            ],
         },
     ],
     "komparasi_multi": [
@@ -253,6 +310,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("η²", "Proporsi variasi total yang dijelaskan oleh perbedaan kelompok"),
             ],
             "reason": "Membandingkan lebih dari 2 kelompok dengan banyak uji-t berulang akan melipatgandakan peluang error positif palsu (Type I error). **One-Way ANOVA** menguji seluruh kelompok secara serentak dalam satu uji omnibus, sedangkan **η²** mengukur besar kontribusi perbedaan kelompok terhadap variasi klinis.",
+            "steps": [
+                "Hitung rata-rata global (`grand mean`) dan rata-rata setiap kelompok (`k` kelompok, total `N` pasien).",
+                "Hitung variasi antar kelompok `SS_between = Σ nᵢ(x̄ᵢ − x̄_global)²` dan variasi total `SS_total`, lalu `SS_within = SS_total − SS_between`.",
+                "Bagi masing-masing dengan derajat bebas (`df1 = k − 1`, `df2 = N − k`) untuk mendapat `MS_between` dan `MS_within`, lalu hitung `F = MS_between / MS_within`.",
+                "Hitung ukuran efek `η² = SS_between / SS_total` (`< 0.06` kecil, `0.06–0.14` sedang, `≥ 0.14` besar) dan cek `p < 0.05`.",
+            ],
         },
         # [RUMUS 4.2] -> stats_engine.py (run_multi_group_comparison)
         {
@@ -265,6 +328,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("ε²", "Estimasi besaran efek nonparametrik (dibatasi minimum 0)"),
             ],
             "reason": "Merupakan padanan nonparametrik dari One-Way ANOVA ketika asumsi normalitas atau homogenitas varians tidak terpenuhi. ε² melengkapi nilai H dan p-value agar besar perbedaan antar kelompok tetap terukur.",
+            "steps": [
+                "Gabungkan seluruh data dari `k` kelompok (`N` pasien), urutkan, dan beri peringkat `1..N` (dengan rata-rata peringkat untuk nilai kembar).",
+                "Hitung jumlah peringkat `Rᵢ` di masing-masing kelompok, lalu substitusikan `Rᵢ² / nᵢ` ke rumus statistik `H`.",
+                "Hitung `p-value` terhadap distribusi Chi-Square berderajat bebas `df = k − 1` (signifikan jika `p < 0.05`).",
+                "Hitung besaran efek nonparametrik `ε² = max(0, (H − k + 1) / (N − k))`.",
+            ],
         },
         # [RUMUS 4.3] -> stats_engine.py (run_multi_group_comparison)
         {
@@ -277,6 +346,11 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("nᵢ, nⱼ", "Jumlah pasien pada pasangan kelompok ke-i dan ke-j"),
             ],
             "reason": "Uji omnibus ANOVA hanya memberi tahu bahwa *minimal ada satu pasang* kelompok yang berbeda, bukan pasangan mana yang berbeda. **Tukey HSD** menguji seluruh pasangan kelompok sekaligus sambil mengontrol Family-Wise Error Rate (FWER) agar tingkat signifikansi tetap terjaga pada α = 0.05.",
+            "steps": [
+                "Ambil nilai `MS_within` dari tabel ANOVA dan nilai kritis Studentized Range `q_α,k,N−k` pada `α = 0.05`.",
+                "Untuk setiap pasangan kelompok `(i, j)`, hitung selisih rata-rata `|x̄ᵢ − x̄ⱼ|` dan ambang batas `HSD` (atau versi Tukey-Kramer bila `nᵢ ≠ nⱼ`).",
+                "Pasangan kelompok dinyatakan berbeda signifikan (`reject = True`) bila `|x̄ᵢ − x̄ⱼ| > HSD` (ekuivalen `p-adj < 0.05`).",
+            ],
         },
     ],
     "asosiasi": [
@@ -292,6 +366,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("df", "Derajat bebas tabel kontingensi r × c (pada 2 × 2, chi2_contingency otomatis memakai koreksi Yates)"),
             ],
             "reason": "Mengukur apakah distribusi proporsi suatu faktor risiko kategorik (mis. Merokok atau Diabetes) berbeda nyata terhadap status risiko serangan jantung dibanding ekspektasi acak. Pemeriksaan syarat **minimum expected count (Eᵢⱼ ≥ 5)** diperlukan agar pendekatan distribusi χ² tetap akurat.",
+            "steps": [
+                "Susun tabel kontingensi frekuensi observasi `Oᵢⱼ` berukuran `r × c` serta total baris `Rᵢ`, total kolom `Cⱼ`, dan total sampel `N`.",
+                "Hitung frekuensi harapan setiap sel jika kedua variabel independen: `Eᵢⱼ = (Rᵢ · Cⱼ) / N` (cek apakah `min Eᵢⱼ ≥ 5`).",
+                "Hitung kontribusi `(Oᵢⱼ − Eᵢⱼ)² / Eᵢⱼ` di tiap sel lalu jumlahkan (pada tabel 2×2 fungsi `chi2_contingency` menerapkan koreksi Yates).",
+                "Bandingkan nilai `χ²` pada derajat bebas `df = (r − 1)(c − 1)` untuk memperoleh `p-value` (signifikan bila `p < 0.05`).",
+            ],
         },
         # [RUMUS 5.2] -> stats_engine.py (run_chi_square_association)
         {
@@ -304,6 +384,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("V", "Indeks kekuatan asosiasi pada rentang 0 (tidak ada asosiasi) hingga 1 (asosiasi sempurna)"),
             ],
             "reason": "Nilai statistik χ² membesar secara otomatis seiring bertambahnya ukuran sampel N dan jumlah sel tabel. **Cramér's V** menormalkan nilai χ² ke skala 0–1 sehingga kekuatan hubungan antar faktor risiko dapat dibandingkan secara adil lintas variabel dan ukuran sampel.",
+            "steps": [
+                "Ambil statistik `χ²`, total observasi `N`, jumlah baris `r`, dan jumlah kolom `c`.",
+                "Tentukan dimensi minimum dikurangi satu: `min(r − 1, c − 1)`.",
+                "Bagi `χ²` dengan `N · min(r − 1, c − 1)`, lalu tarik akar kuadrat untuk memperoleh `V`.",
+                "Klasifikasikan kekuatan asosiasi: `< 0.1` lemah, `0.1–0.3` sedang, `≥ 0.3` kuat.",
+            ],
         },
     ],
     "korelasi_regresi": [
@@ -319,6 +405,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("C, D", "Jumlah pasangan observasi konkordan dan diskordan"),
             ],
             "reason": "**Pearson (r)** dipilih untuk hubungan linear pada data normal; **Spearman (ρ)** dipakai untuk hubungan monoton yang tahan terhadap pencilan atau data tidak normal; **Kendall (τ_b)** lebih stabil pada sampel kecil atau data dengan banyak nilai kembar (ties).",
+            "steps": [
+                "Saring baris agar pasangan variabel `(X, Y)` sama-sama terisi lengkap (*pairwise complete*).",
+                "Untuk **Pearson (`r`)**, hitung jumlah perkalian deviasi `Σ(xᵢ − x̄)(yᵢ − ȳ)` lalu bagi dengan akar hasil kali `Σ(xᵢ − x̄)² · Σ(yᵢ − ȳ)²`.",
+                "Untuk **Spearman (`ρ`)**, konversi `X` dan `Y` ke peringkat lebih dulu lalu hitung korelasi Pearson atas peringkatnya; untuk **Kendall (`τ_b`)**, hitung rasio selisih pasangan konkordan vs diskordan `(C − D)`.",
+                "Tentukan arah hubungan (`+` searah / `−` berlawanan), kekuatan `|r|`, serta `p-value` (`< 0.05` menandakan korelasi bermakna).",
+            ],
         },
         # [RUMUS 6.2] -> stats_engine.py (run_multiple_regression)
         {
@@ -332,6 +424,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("SS_res, SS_tot", "Jumlah kuadrat residual dan jumlah kuadrat total"),
             ],
             "reason": "Berbeda dengan korelasi bivariat, regresi OLS memodelkan pengaruh **simultan** beberapa variabel sekaligus sehingga efek masing-masing prediktor (βⱼ) dikontrol terhadap prediktor lain. **Adjusted R²** menghukum penambahan prediktor yang tidak informatif agar evaluasi model tidak mengalami *overfitting*.",
+            "steps": [
+                "Bersihkan data secara listwise pada target `Y` dan `p` prediktor `X₁..Xₚ` hingga tersisa `n` observasi lengkap.",
+                "Estimasi koefisien `β₀, β₁, ..., βₚ` dengan **Ordinary Least Squares (OLS)** yang meminimalkan jumlah kuadrat residual `SS_res = Σ(Yᵢ − Ŷᵢ)²`.",
+                "Hitung `R² = 1 − (SS_res / SS_tot)` untuk mengetahui proporsi variasi `Y` yang dijelaskan oleh model.",
+                "Koreksi dengan jumlah prediktor `p` untuk mendapatkan `Adjusted R² = 1 − (1 − R²)(n − 1) / (n − p − 1)`.",
+            ],
         },
         # [RUMUS 6.3] -> stats_engine.py (run_multiple_regression)
         {
@@ -344,6 +442,12 @@ MODULE_FORMULAS: dict[str, list[dict[str, Any]]] = {
                 ("Rⱼ²", "Koefisien determinasi saat Xⱼ diregresikan terhadap prediktor lain"),
             ],
             "reason": "**Uji F** memastikan apakah seluruh prediktor bermakna secara simultan. **Std. Beta (β*)** menyamakan satuan prediktor (mis. tahun vs mg/dL) agar kontribusi relatifnya dapat diperingkat. **RMSE** mengukur rata-rata galat prediksi dalam satuan asli target, sementara **VIF** mendeteksi multikolinearitas (VIF ≥ 5–10 menandakan redundansi tinggi).",
+            "steps": [
+                "Hitung rasio `F` dari `R²` dan derajat bebas `(p, n − p − 1)` untuk menguji apakah minimal ada satu prediktor yang berpengaruh signifikan (`p < 0.05`).",
+                "Ubah koefisien parsial `βⱼ` ke skala terstandar `βⱼ* = βⱼ · (s_Xj / s_Y)` agar dampak antar prediktor dapat dibandingkan.",
+                "Hitung `RMSE = √(mean(eᵢ²))` sebagai rata-rata kesalahan prediksi dalam satuan asli `Y`.",
+                "Regresikan tiap `Xⱼ` terhadap prediktor lain untuk memperoleh `Rⱼ²`, lalu hitung `VIFⱼ = 1 / (1 − Rⱼ²)` (`< 5–10` aman dari multikolinearitas).",
+            ],
         },
     ],
 }
@@ -1784,6 +1888,121 @@ div.stButton > button:active,
     margin: 0;
 }
 
+.fsheet-calc {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    border-top: 2px solid var(--ink);
+}
+
+.fsheet-calc-steps {
+    padding: 20px 24px;
+    background-color: #FFFFFF;
+    border-right: 2px solid var(--ink);
+}
+
+.fsheet-calc-example {
+    padding: 20px 24px;
+    background-color: #FAF9F0;
+}
+
+.fsheet-step-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.fsheet-step-item {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+}
+
+.fsheet-step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    background-color: var(--yellow);
+    border: 1.8px solid var(--ink);
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--ink);
+    margin-top: 1px;
+}
+
+.fsheet-step-txt {
+    font-family: var(--font-body);
+    font-size: 0.89rem;
+    line-height: 1.58;
+    color: var(--ink);
+}
+
+.fsheet-step-txt code {
+    background-color: var(--drop-bg);
+    border: 1px solid #D5D2C3;
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.fsheet-example-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.fsheet-example-head .fsheet-kicker {
+    margin: 0;
+}
+
+.fsheet-example-tag {
+    background-color: var(--yellow);
+    border: 1.8px solid var(--ink);
+    border-radius: 5px;
+    padding: 2px 9px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+.fsheet-example-box {
+    background-color: #FFFFFF;
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.fsheet-ex-line {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.82rem;
+    line-height: 1.55;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+
+.fsheet-ex-result {
+    margin-top: 6px;
+    padding-top: 9px;
+    border-top: 1.5px dashed #C7C3B0;
+    font-family: var(--font-body);
+    font-size: 0.88rem;
+    font-weight: 700;
+    line-height: 1.5;
+    color: var(--ink);
+}
+
 [data-testid="stDataFrame"] {    border: 2px solid var(--ink);
     border-radius: 8px;
     box-shadow: 4px 4px 0 var(--ink);
@@ -2828,11 +3047,13 @@ hr {
         padding: 18px 18px 16px;
     }
 
-    .fsheet-body {
+    .fsheet-body,
+    .fsheet-calc {
         grid-template-columns: 1fr;
     }
 
-    .fsheet-col-symbols {
+    .fsheet-col-symbols,
+    .fsheet-calc-steps {
         border-right: 0;
         border-bottom: 2px solid var(--ink);
     }
@@ -3999,6 +4220,410 @@ def _trigger_scroll(target: str, container: Any | None = None) -> None:
         components.html(html_code, height=0)
 
 
+def _pick_col(candidates: list[str], preferred: list[str]) -> str | None:
+    """Return the first preferred column present in candidates, else the first candidate."""
+    for col in preferred:
+        if col and col in candidates:
+            return col
+    return candidates[0] if candidates else None
+
+
+@st.cache_data(show_spinner=False)
+def _compute_formula_examples(
+    _df: pd.DataFrame | None,
+    mod: str,
+    dataset_key: str,
+    col_hint: tuple[str, ...] = (),
+) -> dict[int, dict[str, Any]]:
+    """Compute live worked numeric examples from the active dataset for each formula card."""
+    if _df is None or _df.empty:
+        return {}
+
+    meta = classify_columns(_df)
+    num_cols = meta["numeric"]
+    cat_cols = meta["categorical"]
+    two_cols = meta["two_group"]
+    multi_cols = meta["multi_group"]
+    hints = [h for h in col_hint if h]
+
+    def _fallback(msg: str) -> dict[str, Any]:
+        return {"tag": "Dataset Aktif", "lines": [msg], "result": "Unggah dataset yang memenuhi syarat kolom uji."}
+
+    try:
+        if mod == "profil":
+            col = _pick_col(num_cols, hints[:1] + ["Cholesterol", "Age", "Systolic_BP"])
+            if not col:
+                return {i: _fallback("Tidak ada kolom numerik pada dataset.") for i in range(4)}
+            s = pd.to_numeric(_df[col], errors="coerce").dropna()
+            n = len(s)
+            if n < 2:
+                return {i: _fallback(f"Kolom '{col}' memiliki data valid < 2 baris.") for i in range(4)}
+            arr = s.to_numpy(dtype=float)
+            total_x = float(arr.sum())
+            mean_v = float(arr.mean())
+            ss_dev = float(((arr - mean_v) ** 2).sum())
+            sd_v = float(np.sqrt(ss_dev / (n - 1)))
+            se_v = sd_v / float(np.sqrt(n))
+            t_crit = float(scipy_stats.t.ppf(0.975, df=n - 1))
+            ci_lo, ci_hi = mean_v - t_crit * se_v, mean_v + t_crit * se_v
+            cv_v = (sd_v / mean_v * 100.0) if abs(mean_v) > 1e-12 else float("nan")
+            sturg_raw = float(np.log2(n) + 1.0)
+            k_bins = max(1, int(np.ceil(sturg_raw)))
+            xmin, xmax = float(arr.min()), float(arr.max())
+            pan_lo, pan_hi = mean_v - sd_v, mean_v + sd_v
+            mi, sdi = (xmin + xmax) / 2.0, (xmax - xmin) / 6.0
+
+            pak_line = "Kolom ini memakai PAN (mean ± SD) jika tanpa standar klinis."
+            if col in CLINICAL_CUTOFFS:
+                bins = CLINICAL_CUTOFFS[col]["bins"]
+                labels = CLINICAL_CUTOFFS[col]["labels"]
+                counts = pd.cut(s, bins=bins, labels=labels, right=False).value_counts()
+                pak_line = "PAK Klinis: " + ", ".join(f"{lb}: {int(counts.get(lb, 0)):,}" for lb in labels)
+
+            tag = f"{col} · n = {n:,}"
+            return {
+                0: {
+                    "tag": tag,
+                    "lines": [
+                        f"n = {n:,},  Σxᵢ = {total_x:,.2f}",
+                        f"x̄ = {total_x:,.2f} / {n:,} = {mean_v:.3f}",
+                        f"Σ(xᵢ − x̄)² = {ss_dev:,.2f}",
+                        f"s = √({ss_dev:,.2f} / {n - 1:,}) = {sd_v:.3f}",
+                    ],
+                    "result": f"Hasil pada {col}: x̄ = {mean_v:.3f}, SD = {sd_v:.3f}.",
+                },
+                1: {
+                    "tag": tag,
+                    "lines": [
+                        f"SE = {sd_v:.3f} / √{n:,} = {se_v:.4f}",
+                        f"t₀.₀₂₅, df={n - 1:,} = {t_crit:.4f}",
+                        f"Margin = {t_crit:.4f} × {se_v:.4f} = {t_crit * se_v:.3f}",
+                        f"CI₉₅% = {mean_v:.3f} ± {t_crit * se_v:.3f} = [{ci_lo:.3f}, {ci_hi:.3f}]",
+                    ],
+                    "result": f"Dengan kepercayaan 95%, rata-rata populasi {col} berada di [{ci_lo:.3f}, {ci_hi:.3f}].",
+                },
+                2: {
+                    "tag": tag,
+                    "lines": [
+                        f"CV(%) = ({sd_v:.3f} / {mean_v:.3f}) × 100% = {cv_v:.2f}%" if not np.isnan(cv_v) else "CV(%) = N/A (mean = 0)",
+                        f"log₂({n:,}) + 1 = {sturg_raw:.3f}",
+                        f"k = ⌈{sturg_raw:.3f}⌉ = {k_bins} kelas interval",
+                        f"Rentang = {xmin:.2f} s/d {xmax:.2f} (lebar ≈ {(xmax - xmin) / k_bins:.2f})",
+                    ],
+                    "result": f"Keragaman {col} = {cv_v:.2f}% dan distribusi dibagi ke {k_bins} kelas interval." if not np.isnan(cv_v) else f"Distribusi dibagi ke {k_bins} kelas.",
+                },
+                3: {
+                    "tag": tag,
+                    "lines": [
+                        f"Xₘᵢₙ = {xmin:.2f},  Xₘₐₓ = {xmax:.2f}",
+                        f"PAN (x̄ ± s) = [{pan_lo:.2f}, {pan_hi:.2f}] (Sedang)",
+                        f"PAK Ideal: Mᵢ = ({xmin:.2f}+{xmax:.2f})/2 = {mi:.2f}, SDᵢ = {sdi:.2f}",
+                        pak_line,
+                    ],
+                    "result": f"Batas risiko empiris PAN: Rendah < {pan_lo:.2f}, Sedang {pan_lo:.2f}–{pan_hi:.2f}, Tinggi > {pan_hi:.2f}.",
+                },
+            }
+
+        if mod == "asumsi":
+            col = _pick_col(num_cols, hints[:1] + ["Cholesterol", "Age"])
+            grp_col = _pick_col(cat_cols, hints[1:2] + ["Heart Attack Risk", "Sex", "Diet"])
+            if not col:
+                return {i: _fallback("Tidak ada kolom numerik pada dataset.") for i in range(2)}
+            s = pd.to_numeric(_df[col], errors="coerce").dropna()
+            total_n = len(s)
+            sampled = total_n > 5000
+            sw_s = s.sample(n=5000, random_state=42) if sampled else s
+            sw_stat, sw_p = scipy_stats.shapiro(sw_s)
+            sw_arr = np.sort(sw_s.to_numpy(dtype=float))
+            ss_tot = float(((sw_arr - sw_arr.mean()) ** 2).sum())
+            sw_ok = sw_p >= 0.05
+
+            out: dict[int, dict[str, Any]] = {
+                0: {
+                    "tag": f"{col} · n_uji = {len(sw_s):,}",
+                    "lines": [
+                        f"Sampel uji: {'5.000 acak dari ' + f'{total_n:,}' if sampled else f'{total_n:,}'} observasi",
+                        f"Rentang urutan: x₍₁₎ = {sw_arr[0]:.2f} ... x₍ₙ₎ = {sw_arr[-1]:.2f}",
+                        f"Σ(xᵢ − x̄)² = {ss_tot:,.2f}",
+                        f"W = {float(sw_stat):.4f},  p-value = {format_p_value(float(sw_p))}",
+                    ],
+                    "result": f"Keputusan (α=0.05): Data {'berdistribusi NORMAL' if sw_ok else 'TIDAK normal'} (p = {format_p_value(float(sw_p))}).",
+                }
+            }
+            if grp_col:
+                cdf = _df[[col, grp_col]].dropna().copy()
+                cdf[col] = pd.to_numeric(cdf[col], errors="coerce")
+                cdf = cdf.dropna(subset=[col])
+                cdf[grp_col] = cdf[grp_col].astype(str)
+                grps = [(name, g[col].to_numpy(dtype=float)) for name, g in cdf.groupby(grp_col) if len(g) >= 2]
+                if len(grps) >= 2:
+                    lev_stat, lev_p = scipy_stats.levene(*[g for _, g in grps], center="median")
+                    z_summary = ", ".join(
+                        f"{name}: X̃={np.median(g):.1f} (Z̄={np.mean(np.abs(g - np.median(g))):.2f})"
+                        for name, g in grps[:4]
+                    )
+                    lev_ok = lev_p >= 0.05
+                    out[1] = {
+                        "tag": f"{col} ~ {grp_col} (k={len(grps)})",
+                        "lines": [
+                            f"N = {sum(len(g) for _, g in grps):,},  k = {len(grps)} kelompok",
+                            z_summary,
+                            f"df1 = {len(grps) - 1},  df2 = {sum(len(g) for _, g in grps) - len(grps):,}",
+                            f"W_Levene (F) = {float(lev_stat):.4f},  p-value = {format_p_value(float(lev_p))}",
+                        ],
+                        "result": f"Keputusan (α=0.05): Varians antar kelompok {'HOMOGEN' if lev_ok else 'TIDAK homogen'} (p = {format_p_value(float(lev_p))}).",
+                    }
+                    return out
+            out[1] = _fallback("Pilih variabel kelompok (≥2 kategori) untuk contoh Levene's Test.")
+            return out
+
+        if mod == "komparasi_2":
+            col = _pick_col(num_cols, hints[:1] + ["Cholesterol", "Age"])
+            grp_col = _pick_col(two_cols, hints[1:2] + ["Heart Attack Risk", "Sex"])
+            if not col or not grp_col:
+                return {i: _fallback("Butuh minimal 1 kolom numerik & 1 kolom kategorik 2 kelompok.") for i in range(3)}
+            cdf = _df[[col, grp_col]].dropna().copy()
+            cdf[col] = pd.to_numeric(cdf[col], errors="coerce")
+            cdf = cdf.dropna(subset=[col])
+            cdf[grp_col] = cdf[grp_col].astype(str)
+            ug = sorted(cdf[grp_col].unique())
+            if len(ug) != 2:
+                return {i: _fallback(f"Kolom '{grp_col}' tidak memiliki tepat 2 kelompok.") for i in range(3)}
+            g1 = cdf.loc[cdf[grp_col] == ug[0], col].to_numpy(dtype=float)
+            g2 = cdf.loc[cdf[grp_col] == ug[1], col].to_numpy(dtype=float)
+            n1, n2 = len(g1), len(g2)
+            m1, m2 = float(g1.mean()), float(g2.mean())
+            s1, s2 = float(np.std(g1, ddof=1)), float(np.std(g2, ddof=1))
+            sp = float(np.sqrt(((n1 - 1) * s1**2 + (n2 - 1) * s2**2) / (n1 + n2 - 2)))
+            _, lev_p = scipy_stats.levene(g1, g2, center="median")
+            eq_var = bool(lev_p >= 0.05)
+            res_t = scipy_stats.ttest_ind(g1, g2, equal_var=eq_var)
+            t_val, t_p, t_df = float(res_t.statistic), float(res_t.pvalue), float(res_t.df)
+            u1, u_p = scipy_stats.mannwhitneyu(g1, g2, alternative="two-sided")
+            u1_f = float(u1)
+            u2_f = float(n1 * n2 - u1_f)
+            r1 = u1_f + n1 * (n1 + 1) / 2.0
+            d_val = (m1 - m2) / sp if sp > 0 else 0.0
+            r_rb = 1.0 - (2.0 * u1_f) / (n1 * n2)
+            tag = f"{col} vs {grp_col} ({ug[0]} vs {ug[1]})"
+            return {
+                0: {
+                    "tag": tag,
+                    "lines": [
+                        f"Klp {ug[0]}: n₁={n1:,}, x̄₁={m1:.3f}, s₁={s1:.3f}",
+                        f"Klp {ug[1]}: n₂={n2:,}, x̄₂={m2:.3f}, s₂={s2:.3f}",
+                        f"Levene p = {format_p_value(float(lev_p))} → {'Student' if eq_var else 'Welch'} t-test (sₚ = {sp:.3f})",
+                        f"t = ({m1:.3f} − {m2:.3f}) / SE = {t_val:.4f} (df={t_df:.1f}), p = {format_p_value(t_p)}",
+                    ],
+                    "result": f"Uji t: selisih mean = {m1 - m2:.3f}, {'SIGNIFIKAN' if t_p < 0.05 else 'tidak signifikan'} (α = 0.05).",
+                },
+                1: {
+                    "tag": tag,
+                    "lines": [
+                        f"Total pasangan n₁ × n₂ = {n1:,} × {n2:,} = {n1 * n2:,}",
+                        f"Rank sum kelompok {ug[0]}: R₁ = {r1:,.1f}",
+                        f"U₁ = {r1:,.1f} − {n1:,}({n1 + 1:,})/2 = {u1_f:,.1f}",
+                        f"U₂ = {n1 * n2:,} − {u1_f:,.1f} = {u2_f:,.1f},  p = {format_p_value(float(u_p))}",
+                    ],
+                    "result": f"Uji Mann–Whitney U: U₁ = {u1_f:,.1f}, {'SIGNIFIKAN' if u_p < 0.05 else 'tidak signifikan'} (p = {format_p_value(float(u_p))}).",
+                },
+                2: {
+                    "tag": tag,
+                    "lines": [
+                        f"Cohen's d = ({m1:.3f} − {m2:.3f}) / {sp:.3f} = {d_val:.4f}",
+                        f"r_rb = 1 − (2 × {u1_f:,.1f}) / {n1 * n2:,} = {r_rb:.4f}",
+                    ],
+                    "result": f"Besar efek praktis: |d| = {abs(d_val):.4f}, |r_rb| = {abs(r_rb):.4f}.",
+                },
+            }
+
+        if mod == "komparasi_multi":
+            col = _pick_col(num_cols, hints[:1] + ["Cholesterol", "Age"])
+            grp_col = _pick_col(multi_cols, hints[1:2] + ["Diet", "Continent"])
+            if not col or not grp_col:
+                return {i: _fallback("Butuh 1 kolom numerik & 1 kolom kategorik ≥3 kelompok.") for i in range(3)}
+            res = run_multi_group_comparison(_df, col, grp_col)
+            cdf = res["clean_df"]
+            gdf = res["group_df"]
+            tdf = res["test_df"]
+            tk = res["tukey_df"]
+            k = len(gdf)
+            n_tot = int(gdf["N"].sum())
+            grand_m = float(cdf[col].mean())
+            ss_b = float(sum(len(g[col]) * (float(g[col].mean()) - grand_m) ** 2 for _, g in cdf.groupby(grp_col)))
+            ss_t = float(((cdf[col] - grand_m) ** 2).sum())
+            ss_w = max(0.0, ss_t - ss_b)
+            ms_b = ss_b / max(1, k - 1)
+            ms_w = ss_w / max(1, n_tot - k)
+            eta_sq = ss_b / ss_t if ss_t > 0 else 0.0
+
+            cdf = cdf.copy()
+            cdf["_rk"] = scipy_stats.rankdata(cdf[col].to_numpy(dtype=float))
+            rk_summary = ", ".join(f"{name}: R={g['_rk'].sum():,.0f}" for name, g in list(cdf.groupby(grp_col))[:4])
+            h_row = tdf.iloc[1]
+            h_val = float(str(h_row["Statistik"]).split("=")[1].strip())
+            eps_sq = max(0.0, (h_val - k + 1) / (n_tot - k)) if n_tot > k else 0.0
+
+            tk_top = tk.iloc[tk["meandiff"].astype(float).abs().argmax()]
+            sig_cnt = int((tk["reject"] == True).sum())  # noqa: E712
+            grp_line = ", ".join(f"{r['Kelompok']} (n={int(r['N']):,}, x̄={r['Mean']:.1f})" for _, r in gdf.head(4).iterrows())
+            tag = f"{col} ~ {grp_col} (k={k}, N={n_tot:,})"
+            return {
+                0: {
+                    "tag": tag,
+                    "lines": [
+                        grp_line,
+                        f"SS_between = {ss_b:,.1f},  SS_within = {ss_w:,.1f}",
+                        f"MS_between = {ms_b:,.2f},  MS_within = {ms_w:,.2f}",
+                        f"{tdf.iloc[0]['Statistik']} ({tdf.iloc[0]['df']}), p = {tdf.iloc[0]['p-value']}, η² = {eta_sq:.4f}",
+                    ],
+                    "result": f"One-Way ANOVA: {tdf.iloc[0]['Signifikansi (alpha = 0.05)']} (η² = {eta_sq:.4f}).",
+                },
+                1: {
+                    "tag": tag,
+                    "lines": [
+                        f"Total observasi N = {n_tot:,}, k = {k} kelompok",
+                        f"Jumlah peringkat: {rk_summary}",
+                        f"H = {h_val:.4f} (df = {k - 1}),  p = {h_row['p-value']}",
+                        f"ε² = max(0, ({h_val:.3f} − {k} + 1) / ({n_tot:,} − {k})) = {eps_sq:.4f}",
+                    ],
+                    "result": f"Kruskal–Wallis: {h_row['Signifikansi (alpha = 0.05)']} (ε² = {eps_sq:.4f}).",
+                },
+                2: {
+                    "tag": tag,
+                    "lines": [
+                        f"MS_within = {ms_w:,.2f}, total {len(tk)} perbandingan pasangan",
+                        f"Selisih terbesar: {tk_top['group1']} vs {tk_top['group2']} (|Δ| = {abs(float(tk_top['meandiff'])):.3f})",
+                        f"p-adj pasangan tersebut = {float(tk_top['p-adj']):.4f} (reject = {tk_top['reject']})",
+                    ],
+                    "result": f"Post-Hoc Tukey HSD menemukan {sig_cnt} dari {len(tk)} pasangan berbeda signifikan.",
+                },
+            }
+
+        if mod == "asosiasi":
+            r_col = _pick_col(cat_cols, hints[:1] + ["Smoking", "Diabetes", "Sex"])
+            c_opts = [c for c in cat_cols if c != r_col]
+            c_col = _pick_col(c_opts, hints[1:2] + ["Heart Attack Risk", "Diet"])
+            if not r_col or not c_col:
+                return {i: _fallback("Butuh minimal 2 kolom kategorik berbeda.") for i in range(2)}
+            cdf = _df[[r_col, c_col]].dropna().astype(str)
+            ct = pd.crosstab(cdf[r_col], cdf[c_col])
+            if ct.shape[0] < 2 or ct.shape[1] < 2:
+                return {i: _fallback("Kedua kolom kategorik butuh minimal 2 kategori.") for i in range(2)}
+            chi2_v, p_v, dof, exp = scipy_stats.chi2_contingency(ct)
+            n_tot = int(ct.values.sum())
+            r_cnt, c_cnt = ct.shape
+            o11 = int(ct.iloc[0, 0])
+            r1 = int(ct.iloc[0, :].sum())
+            c1 = int(ct.iloc[:, 0].sum())
+            e11 = (r1 * c1) / n_tot
+            min_e = float(exp.min())
+            min_dim = min(r_cnt - 1, c_cnt - 1)
+            v_val = float(np.sqrt(chi2_v / (n_tot * min_dim))) if n_tot * min_dim > 0 else 0.0
+            v_lbl = "lemah" if v_val < 0.1 else ("sedang" if v_val < 0.3 else "kuat")
+            tag = f"{r_col} × {c_col} ({r_cnt}×{c_cnt}, N={n_tot:,})"
+            return {
+                0: {
+                    "tag": tag,
+                    "lines": [
+                        f"Sel [0,0] ({ct.index[0]} & {ct.columns[0]}): O₁₁ = {o11:,}, R₁ = {r1:,}, C₁ = {c1:,}",
+                        f"E₁₁ = ({r1:,} × {c1:,}) / {n_tot:,} = {e11:.2f} (nilai di chi2_contingency = {float(exp[0, 0]):.2f})",
+                        f"Minimum Expected Count = {min_e:.2f},  df = ({r_cnt}−1)({c_cnt}−1) = {dof}",
+                        f"χ² = {float(chi2_v):.4f},  p-value = {format_p_value(float(p_v))}",
+                    ],
+                    "result": f"Keputusan (α=0.05): {'Terdapat asosiasi SIGNIFIKAN' if p_v < 0.05 else 'Tidak ada asosiasi signifikan'} (p = {format_p_value(float(p_v))}).",
+                },
+                1: {
+                    "tag": tag,
+                    "lines": [
+                        f"χ² = {float(chi2_v):.4f},  N = {n_tot:,},  min(r−1, c−1) = {min_dim}",
+                        f"V = √({float(chi2_v):.4f} / ({n_tot:,} × {min_dim})) = {v_val:.4f}",
+                    ],
+                    "result": f"Kekuatan asosiasi Cramér's V = {v_val:.4f} (kategori {v_lbl}).",
+                },
+            }
+
+        if mod == "korelasi_regresi":
+            if len(num_cols) < 2:
+                return {i: _fallback("Butuh minimal 2 kolom numerik pada dataset.") for i in range(3)}
+            x_col = _pick_col(num_cols, hints[:1] + ["Age", "BMI"])
+            y_opts = [c for c in num_cols if c != x_col]
+            y_col = _pick_col(y_opts, hints[1:2] + ["Cholesterol", "Systolic_BP"])
+            pair_df = _df[[x_col, y_col]].apply(pd.to_numeric, errors="coerce").dropna()
+            r_p, p_p = scipy_stats.pearsonr(pair_df[x_col], pair_df[y_col])
+            rho_s, p_s = scipy_stats.spearmanr(pair_df[x_col], pair_df[y_col])
+            tau_k, p_k = scipy_stats.kendalltau(pair_df[x_col], pair_df[y_col])
+
+            reg_target = _pick_col(num_cols + two_cols, hints[:1] if "Systolic_BP" in hints or len(hints) >= 2 else ["Systolic_BP", "Cholesterol"])
+            if hints and len(hints) >= 2 and hints[0] in (num_cols + two_cols):
+                reg_target = hints[0]
+            else:
+                reg_target = _pick_col(num_cols, ["Systolic_BP", "Cholesterol"])
+            pred_pool = [c for c in num_cols + two_cols if c != reg_target]
+            reg_preds = [c for c in (hints[1:] if len(hints) >= 2 else ["Age", "Cholesterol", "BMI", "Triglycerides"]) if c in pred_pool][:4]
+            if not reg_preds:
+                reg_preds = pred_pool[:3]
+            reg_res = run_multiple_regression(_df, reg_target, reg_preds)
+            coef_df = reg_res["coef_df"]
+            sum_df = reg_res["summary_df"]
+            resids = reg_res["residuals"].to_numpy(dtype=float)
+            fitted_v = reg_res["fitted"].to_numpy(dtype=float)
+            y_act = fitted_v + resids
+            n_obs = len(resids)
+            p_cnt = len(reg_preds)
+            ss_res = float(np.sum(resids**2))
+            ss_tot = float(np.sum((y_act - y_act.mean()) ** 2))
+            r2 = (1.0 - (ss_res / ss_tot)) if ss_tot > 0 else 0.0
+            r2_adj = 1.0 - ((1.0 - r2) * (n_obs - 1) / max(1, n_obs - p_cnt - 1))
+            rmse_v = float(np.sqrt(np.mean(resids**2)))
+            f_stat_str = str(sum_df.iloc[3]["Nilai"])
+            f_pval_str = str(sum_df.iloc[4]["Nilai"])
+
+            eq_terms = " + ".join(
+                f"({float(r['Koefisien (B)']):+.3f})·{r['Variabel']}"
+                for _, r in coef_df.iloc[1:4].iterrows()
+            )
+            first_pred = coef_df.iloc[1]
+            max_vif_row = coef_df.iloc[1:]
+            return {
+                0: {
+                    "tag": f"{x_col} vs {y_col} (n={len(pair_df):,})",
+                    "lines": [
+                        f"x̄ ({x_col}) = {pair_df[x_col].mean():.2f},  ȳ ({y_col}) = {pair_df[y_col].mean():.2f}",
+                        f"Pearson r = {float(r_p):+.4f} (p = {format_p_value(float(p_p))})",
+                        f"Spearman ρ = {float(rho_s):+.4f} (p = {format_p_value(float(p_s))})",
+                        f"Kendall τ_b = {float(tau_k):+.4f} (p = {format_p_value(float(p_k))})",
+                    ],
+                    "result": f"Korelasi Pearson {x_col}–{y_col}: r = {float(r_p):+.4f} ({'signifikan' if p_p < 0.05 else 'tidak signifikan'}).",
+                },
+                1: {
+                    "tag": f"Y: {reg_target} ~ {', '.join(reg_preds)} (n={n_obs:,})",
+                    "lines": [
+                        f"Ŷ = {float(coef_df.iloc[0]['Koefisien (B)']):.3f} + {eq_terms}",
+                        f"SS_res = {ss_res:,.1f},  SS_tot = {ss_tot:,.1f}",
+                        f"R² = 1 − ({ss_res:,.1f} / {ss_tot:,.1f}) = {r2:.4f} ({r2 * 100:.2f}%)",
+                        f"Adjusted R² = {r2_adj:.4f} (p = {p_cnt} prediktor)",
+                    ],
+                    "result": f"Model OLS menjelaskan {r2 * 100:.2f}% variasi {reg_target} (Adjusted R² = {r2_adj:.4f}).",
+                },
+                2: {
+                    "tag": f"Y: {reg_target} (n={n_obs:,}, p={p_cnt})",
+                    "lines": [
+                        f"Uji Simultan F = {f_stat_str},  p = {f_pval_str}",
+                        f"Contoh Std. Beta ({first_pred['Variabel']}): β* = {first_pred['Std. Beta']} (B = {first_pred['Koefisien (B)']})",
+                        f"RMSE = √(mean(eᵢ²)) = {rmse_v:.4f}",
+                        "VIF prediktor: " + ", ".join(f"{r['Variabel']}={r['VIF']}" for _, r in max_vif_row.iterrows()),
+                    ],
+                    "result": f"Uji F {'SIGNIFIKAN' if (f_pval_str.startswith('<') or float(f_pval_str) < 0.05) else 'tidak signifikan'}; rata-rata galat RMSE = {rmse_v:.4f}.",
+                },
+            }
+    except Exception as exc:
+        n_cards = len(MODULE_FORMULAS.get(mod, []))
+        return {i: _fallback(f"Contoh otomatis belum tersedia: {exc}") for i in range(n_cards)}
+
+    return {}
+
+
 def _open_formula_page(mod_key: str) -> None:
     """Callback single-rerun untuk membuka halaman referensi rumus."""
     st.session_state.formula_view_module = mod_key
@@ -4020,12 +4645,40 @@ def _return_from_formula_page() -> None:
     st.session_state.transition_label = "Kembali ke halaman sebelumnya..."
 
 
+def _formula_col_hint(mod: str) -> tuple[str, ...]:
+    """Extract active column hints from Stage 5 result if the current module was executed."""
+    res = st.session_state.get("analysis_result")
+    if not res or st.session_state.get("analysis_module_ran") != mod:
+        return ()
+    if mod == "profil":
+        return (str(res.get("col", "")),)
+    if mod in ("asumsi", "komparasi_2", "komparasi_multi"):
+        cols = [res.get("col"), res.get("group_col")]
+        return tuple(str(c) for c in cols if c)
+    if mod == "asosiasi":
+        cols = [res.get("row_col"), res.get("col_col")]
+        return tuple(str(c) for c in cols if c)
+    if mod == "korelasi_regresi":
+        if res.get("sub_mode") == "korelasi" and "corr_matrix" in res:
+            return tuple(str(c) for c in list(res["corr_matrix"].columns)[:2])
+        if res.get("sub_mode") == "regresi" and "coef_df" in res:
+            preds = [str(v) for v in res["coef_df"]["Variabel"].tolist() if v != "Intercept (Konstanta)"]
+            return tuple([str(res.get("target", ""))] + preds[:4])
+    return ()
+
+
 def render_formula_page(mod: str) -> None:
     """Render dedicated neo-brutalist formula reference page for the selected module."""
     info = MODULE_INFO[mod]
     formulas = MODULE_FORMULAS.get(mod, [])
     mod_keys = [key for key, _ in ANALYSIS_MODULES]
     mod_num = mod_keys.index(mod) + 1 if mod in mod_keys else 1
+    examples = _compute_formula_examples(
+        st.session_state.get("df"),
+        mod,
+        str(st.session_state.get("dataset_name") or "active"),
+        _formula_col_hint(mod),
+    )
 
     st.button(
         "← Kembali ke Halaman Sebelumnya",
@@ -4058,6 +4711,31 @@ def render_formula_page(mod: str) -> None:
             f"</div>"
             for sym, desc in item["symbols"]
         )
+        step_rows = "".join(
+            f'<div class="fsheet-step-item">'
+            f'<span class="fsheet-step-num">{s_idx}</span>'
+            f'<div class="fsheet-step-txt">{_format_formula_html(step)}</div>'
+            f"</div>"
+            for s_idx, step in enumerate(item.get("steps", []), start=1)
+        )
+        ex = examples.get(idx)
+        if ex:
+            ex_lines = "".join(f'<div class="fsheet-ex-line">{html.escape(line)}</div>' for line in ex["lines"])
+            ex_html = (
+                f'<div class="fsheet-calc-example">'
+                f'<div class="fsheet-example-head">'
+                f'<div class="fsheet-kicker">Contoh Hitung pada Dataset Aktif</div>'
+                f'<span class="fsheet-example-tag">{html.escape(ex["tag"])}</span>'
+                f"</div>"
+                f'<div class="fsheet-example-box">'
+                f"{ex_lines}"
+                f'<div class="fsheet-ex-result">{html.escape(ex["result"])}</div>'
+                f"</div>"
+                f"</div>"
+            )
+        else:
+            ex_html = ""
+
         with st.container(key=f"fsheet_{mod}_{idx}"):
             st.markdown(
                 f'<div class="fsheet-head">'
@@ -4080,6 +4758,13 @@ def render_formula_page(mod: str) -> None:
                 f'<div class="fsheet-kicker">Fungsi &amp; Alasan Penggunaan</div>'
                 f'<p class="fsheet-reason-text">{_format_formula_html(item["reason"])}</p>'
                 f"</div>"
+                f"</div>"
+                f'<div class="fsheet-calc">'
+                f'<div class="fsheet-calc-steps">'
+                f'<div class="fsheet-kicker">Cara Menghitung Data (Langkah demi Langkah)</div>'
+                f'<div class="fsheet-step-list">{step_rows}</div>'
+                f"</div>"
+                f"{ex_html}"
                 f"</div>",
                 unsafe_allow_html=True,
             )
